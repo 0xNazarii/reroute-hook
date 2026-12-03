@@ -1,9 +1,9 @@
 v3Routing.t.sol
 ├── when the route is a v3 pool and the swap input is native ETH
-│   └── it should wrap the ETH, beat the pool and split the surplus
+│   └── it should wrap the ETH, beat the pool and split the surplus between swapper, setter and LPs
 ├── when the route is a v3 pool and the swap output is native ETH
-│   └── it should unwrap the WETH, beat the pool and split the surplus
+│   └── it should unwrap the WETH, beat the pool and split the surplus between swapper, setter and LPs
 ├── when the route is a v4 pool then a v3 pool
-│   └── it should beat the pool and split the surplus
+│   └── it should beat the pool and split the surplus between swapper, setter and LPs
 └── when a v3 hop was not deployed by the v3 factory
     └── it should revert

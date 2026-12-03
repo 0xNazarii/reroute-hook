@@ -11,6 +11,7 @@ import { IPoolManager } from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import { IHooks } from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 import { IERC20 } from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import { IUniswapV3Factory } from "@interfaces/util/IUniswapV3Factory.sol";
+import { IRerouteHook } from "@interfaces/IRerouteHook.sol";
 
 // Types
 import { PoolKey } from "@uniswap/v4-core/src/types/PoolKey.sol";
@@ -19,6 +20,7 @@ import { ModifyLiquidityParams } from "@uniswap/v4-core/src/types/PoolOperation.
 import { Hop } from "@types/Route.sol";
 
 // Libraries
+import { Vm } from "@forge-std/Vm.sol";
 import { TickMath } from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import { Constants } from "@test/utils/Constants.sol";
 
@@ -70,7 +72,9 @@ abstract contract RerouteHook_Fork_Test is Fork_Test {
         address flags = hookAddress(0x5555);
         deployCodeTo(
             "RerouteHook.sol:RerouteHook",
-            abi.encode(manager, SHARE_BPS, IUniswapV3Factory(Constants.UNISWAP_V3_FACTORY), Constants.WETH),
+            abi.encode(
+                manager, SETTER_SHARE_BPS, LP_SHARE_BPS, IUniswapV3Factory(Constants.UNISWAP_V3_FACTORY), Constants.WETH
+            ),
             flags
         );
         hook = RerouteHook(payable(flags));
@@ -124,11 +128,43 @@ abstract contract RerouteHook_Fork_Test is Fork_Test {
         hop.v4Key = key;
     }
 
-    /// @dev The setter gets its share of the surplus and the swapper beats the pool
-    function assertSplit(uint256 baseline, uint256 swapperOut, uint256 setterOut) internal pure {
+    /// @dev Checks the last swap's `Rerouted` event: the swapper beat the pool, the setter got its share (`setterPaid`
+    ///      is what the beneficiary received), the LPs were donated theirs, and the swapper got the rest. Call
+    ///      `vm.recordLogs()` before the swap.
+    function assertSplit(uint256 baseline, uint256 swapperOut, uint256 setterPaid) internal {
+        (, uint256 baselineOut, uint256 routeOut, uint256 loggedSwapperOut, uint256 setterOut, uint256 lpOut) =
+            reroutedEvent();
+        assertEq(baselineOut, baseline, "baseline should match the pool's quote");
+        assertEq(loggedSwapperOut, swapperOut, "logged swapper output should match what the swapper got");
         assertGt(swapperOut, baseline, "swapper should beat the pool");
-        uint256 surplus = swapperOut + setterOut - baseline;
-        assertApproxEqAbs(setterOut, surplus * SHARE_BPS / 10_000, 1, "setter should get its share");
+        assertEq(setterPaid, setterOut, "beneficiary should receive the setter share");
+        uint256 surplus = routeOut - baselineOut;
+        assertEq(setterOut, surplus * SETTER_SHARE_BPS / 10_000, "setter share should be its cut of the surplus");
+        assertEq(lpOut, surplus * LP_SHARE_BPS / 10_000, "LP share should be its cut of the surplus");
+        assertEq(swapperOut, routeOut - setterOut - lpOut, "swapper should get the rest");
+    }
+
+    /// @dev Decodes the `Rerouted` event from the recorded logs
+    function reroutedEvent()
+        internal
+        returns (
+            uint256 amountIn,
+            uint256 baselineOut,
+            uint256 routeOut,
+            uint256 swapperOut,
+            uint256 setterOut,
+            uint256 lpOut
+        )
+    {
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (logs[i].emitter == address(hook) && logs[i].topics[0] == IRerouteHook.Rerouted.selector) {
+                (, amountIn, baselineOut, routeOut, swapperOut, setterOut, lpOut) =
+                    abi.decode(logs[i].data, (bool, uint256, uint256, uint256, uint256, uint256, uint256));
+                return (amountIn, baselineOut, routeOut, swapperOut, setterOut, lpOut);
+            }
+        }
+        assertTrue(false, "Rerouted event should be emitted");
     }
 
     /// @dev Nothing is left behind in the hook

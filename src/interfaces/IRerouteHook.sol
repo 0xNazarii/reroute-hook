@@ -17,6 +17,7 @@ interface IRerouteHook {
     event RouteSet(PoolId indexed poolId, bool zeroForOne, address indexed setter, address beneficiary, uint256 hops);
 
     /// @notice Emitted when a swap is executed through the route instead of the pool
+    /// @dev The setter's share went to the route's beneficiary; the LP share was donated to this pool's in-range LPs
     event Rerouted(
         PoolId indexed poolId,
         bool zeroForOne,
@@ -25,7 +26,7 @@ interface IRerouteHook {
         uint256 routeOut,
         uint256 swapperOut,
         uint256 setterOut,
-        address beneficiary
+        uint256 lpOut
     );
 
     /*//////////////////////////////////////////////////////////////
@@ -59,7 +60,7 @@ interface IRerouteHook {
     /// @notice Emitted if the pool simulation returns instead of reverting with its quote; never expected
     error SimulationDidNotRevert();
 
-    /// @notice Emitted when the setter share is above 100%
+    /// @notice Emitted when the setter and LP shares add up to more than 100%
     error InvalidShare();
 
     /// @notice Emitted when the v3 swap callback comes from anything but the pool being swapped
@@ -119,6 +120,9 @@ interface IRerouteHook {
 
     /// @notice Share of the surplus paid to the route setter's beneficiary, in bps
     function SETTER_SHARE_BPS() external view returns (uint256);
+
+    /// @notice Share of the surplus donated to the pool's in-range LPs, in bps
+    function LP_SHARE_BPS() external view returns (uint256);
 
     /// @notice The maximum number of hops in a route
     function MAX_HOPS() external view returns (uint256);

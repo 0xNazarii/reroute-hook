@@ -1,5 +1,5 @@
 constructor.t.sol
-├── when the setter share is at most 100%
-│   └── it should store the share, the v3 factory and WETH
-└── when the setter share is above 100%
+├── when the setter and LP shares add up to at most 100%
+│   └── it should store the shares, the v3 factory and WETH
+└── when the setter and LP shares add up to more than 100%
     └── it should revert

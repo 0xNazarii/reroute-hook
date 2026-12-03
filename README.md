@@ -1,8 +1,8 @@
 # Builder Reroute Hook
 
 A Uniswap v4 hook that lets whoever builds the block point swaps on a pool at a better Uniswap v3 or v4 route for that
-block. The swapper is never worse off than trading the pool directly; any extra output is split between the swapper and
-the route setter.
+block. The swapper is never worse off than trading the pool directly; any extra output is split between the swapper, the
+route setter and the pool's LPs.
 
 ## How it works
 
@@ -12,9 +12,12 @@ the route setter.
 2. **Swap** (`beforeSwap`), exact-input only:
    - Quote this pool for the swap (real swap in a self-call that reverts with the result).
    - Run the route in a self-call that reverts unless every hop fills in full and the output beats that quote.
-   - If it does: the hook takes the whole input, so the pool itself trades nothing. The swapper gets the route output
-     minus the setter's share of the surplus. The setter's beneficiary is paid `SETTER_SHARE_BPS` of
-     `routeOut - baselineOut`.
+   - If it does: the hook takes the whole input, so the pool itself trades nothing. The surplus
+     (`routeOut - baselineOut`) is split three ways:
+     - `SETTER_SHARE_BPS` is paid to the route's beneficiary;
+     - `LP_SHARE_BPS` is donated to the pool's in-range LPs, like swap fees (if no liquidity is in range, a donation
+       would revert, so this part goes to the swapper);
+     - the swapper gets the route output minus those two shares.
    - Otherwise the swap goes through the pool unchanged.
 3. **No route, a route from an earlier block, the other direction, or exact-output**: the swap goes through the pool
    unchanged.
@@ -34,6 +37,7 @@ unwrapped when the next hop or the swap's output is native ETH. Nothing is left 
   running the route, so this cannot redirect the swap or the payout.
 - Exact-input only. Exact-output swaps pass through.
 - One route per pool and direction per block, last write wins.
+- Both shares are set at deployment and together cannot exceed 100% of the surplus.
 
 ## Open questions
 
@@ -44,7 +48,8 @@ unwrapped when the next hop or the swap's output is native ETH. Nothing is left 
   in the block.
 - **Who may set routes**: permissionless now. Alternatives: `block.coinbase` only (L1 builders), or a bid that goes to
   the swapper/LPs.
-- **LPs**: rerouted volume pays them nothing. A three-way split (swapper/setter/LP) is possible.
+- **LP share**: LPs get `LP_SHARE_BPS` of the surplus, but not the swap fee they would have earned had the swap gone
+  through the pool. Whether that keeps liquidity in a rerouting pool is untested.
 - **Gas**: rerouting costs two extra swaps (the quote and the route) on top of the route itself; a v3 hop adds a token
   transfer out of and back into the PoolManager.
 

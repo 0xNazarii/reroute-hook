@@ -29,11 +29,12 @@ import { Hop, StoredHop, Route } from "@types/Route.sol";
 import { Hooks } from "@uniswap/v4-core/src/libraries/Hooks.sol";
 import { TickMath } from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import { SafeCast } from "@uniswap/v4-core/src/libraries/SafeCast.sol";
+import { StateLibrary } from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 
 /// @title Reroute Hook
 /// @notice Lets whoever builds the block point a swap on this pool at a better route for the current block. The
 ///         swapper always gets at least what this pool would have given them; the extra output is split between the
-///         swapper and the route setter's beneficiary.
+///         swapper, the route setter's beneficiary and this pool's in-range LPs.
 /// @dev Exact-input swaps only. A route is up to 3 hops, each either a v4 pool with no hook or a Uniswap v3 pool
 ///      deployed by the v3 factory. v3 works in WETH; native ETH is wrapped going into a v3 hop and unwrapped coming
 ///      out when the next hop or the swap's output is native ETH. Exact-output swaps and swaps with no route for this
@@ -43,6 +44,7 @@ contract RerouteHook is BaseHook, IRerouteHook, IUniswapV3SwapCallback {
     using CurrencyLibrary for Currency;
     using SafeCast for uint256;
     using SafeCast for int256;
+    using StateLibrary for IPoolManager;
 
     /*//////////////////////////////////////////////////////////////
                                CONSTANTS
@@ -67,6 +69,9 @@ contract RerouteHook is BaseHook, IRerouteHook, IUniswapV3SwapCallback {
     /// @inheritdoc IRerouteHook
     uint256 public immutable override SETTER_SHARE_BPS;
 
+    /// @inheritdoc IRerouteHook
+    uint256 public immutable override LP_SHARE_BPS;
+
     /// @notice The Uniswap v3 factory that v3 hops must come from
     IUniswapV3Factory public immutable V3_FACTORY;
 
@@ -87,14 +92,16 @@ contract RerouteHook is BaseHook, IRerouteHook, IUniswapV3SwapCallback {
     constructor(
         IPoolManager _poolManager,
         uint256 _setterShareBps,
+        uint256 _lpShareBps,
         IUniswapV3Factory _v3Factory,
         address _weth
     )
         BaseHook(_poolManager)
     {
         // A deployment without v3 routing passes the zero address for the factory and WETH
-        if (_setterShareBps > BPS) revert InvalidShare();
+        if (_setterShareBps + _lpShareBps > BPS) revert InvalidShare();
         SETTER_SHARE_BPS = _setterShareBps;
+        LP_SHARE_BPS = _lpShareBps;
         V3_FACTORY = _v3Factory;
         WETH = _weth;
     }
@@ -190,8 +197,8 @@ contract RerouteHook is BaseHook, IRerouteHook, IUniswapV3SwapCallback {
             return (this.beforeSwap.selector, BeforeSwapDeltaLibrary.ZERO_DELTA, 0);
         }
 
-        // Pay the setter its share of the surplus
-        uint256 swapperOut = _paySetter(key, params.zeroForOne, amountIn, baselineOut, routeOut, beneficiary);
+        // Pay the setter and the LPs their shares of the surplus
+        uint256 swapperOut = _payShares(key, params.zeroForOne, amountIn, baselineOut, routeOut, beneficiary);
 
         // The hook takes the whole input (so this pool swaps nothing) and owes the swapper `swapperOut`. The route
         // left this hook owing `amountIn` of the input and holding `routeOut` of the output in the PoolManager, so
@@ -348,8 +355,10 @@ contract RerouteHook is BaseHook, IRerouteHook, IUniswapV3SwapCallback {
         }
     }
 
-    /// @dev Pays the setter's share of the surplus out of the route's output; returns the swapper's part
-    function _paySetter(
+    /// @dev Pays the setter's and the LPs' shares of the surplus out of the route's output; returns the swapper's part.
+    ///      The LP share is donated to this pool's in-range liquidity; with none in range it goes to the swapper, since
+    ///      a donation would revert.
+    function _payShares(
         PoolKey calldata key,
         bool zeroForOne,
         uint256 amountIn,
@@ -360,10 +369,20 @@ contract RerouteHook is BaseHook, IRerouteHook, IUniswapV3SwapCallback {
         internal
         returns (uint256 swapperOut)
     {
-        uint256 setterOut = (routeOut - baselineOut) * SETTER_SHARE_BPS / BPS;
-        swapperOut = routeOut - setterOut;
+        (uint256 setterOut, uint256 lpOut) = _shares(key, routeOut - baselineOut);
+        swapperOut = routeOut - setterOut - lpOut;
         if (setterOut > 0) poolManager.take(zeroForOne ? key.currency1 : key.currency0, beneficiary, setterOut);
-        emit Rerouted(key.toId(), zeroForOne, amountIn, baselineOut, routeOut, swapperOut, setterOut, beneficiary);
+        if (lpOut > 0) {
+            if (zeroForOne) poolManager.donate(key, 0, lpOut, "");
+            else poolManager.donate(key, lpOut, 0, "");
+        }
+        emit Rerouted(key.toId(), zeroForOne, amountIn, baselineOut, routeOut, swapperOut, setterOut, lpOut);
+    }
+
+    /// @dev Splits the surplus into the setter's and the LPs' parts
+    function _shares(PoolKey calldata key, uint256 surplus) internal view returns (uint256 setterOut, uint256 lpOut) {
+        setterOut = surplus * SETTER_SHARE_BPS / BPS;
+        if (poolManager.getLiquidity(key.toId()) > 0) lpOut = surplus * LP_SHARE_BPS / BPS;
     }
 
     /// @dev Swaps `amountIn` of `currencyIn` through a v4 pool, as deltas in the PoolManager

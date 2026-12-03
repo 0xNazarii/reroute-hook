@@ -34,6 +34,7 @@ contract RerouteHook_v3Routing is RerouteHook_Fork_Test {
         hook.setRoute(hookKey, true, hops, users.builder.account);
 
         // Act
+        vm.recordLogs();
         uint256 got = swapHookPool(true, amountIn);
 
         // Assert
@@ -52,6 +53,7 @@ contract RerouteHook_v3Routing is RerouteHook_Fork_Test {
         assertTrue(hook.getRoute(hookKey, false).hops[0].unwrapOut, "route should unwrap WETH to ETH");
 
         // Act
+        vm.recordLogs();
         uint256 got = swapHookPool(false, amountIn);
 
         // Assert
@@ -70,6 +72,7 @@ contract RerouteHook_v3Routing is RerouteHook_Fork_Test {
         hook.setRoute(hookKey, true, hops, users.builder.account);
 
         // Act
+        vm.recordLogs();
         uint256 got = swapHookPool(true, amountIn);
 
         // Assert

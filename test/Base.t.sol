@@ -14,8 +14,11 @@ abstract contract Base_Test is Deployers {
                                CONSTANTS
     //////////////////////////////////////////////////////////////*/
 
-    /// @dev Setter share used across tests: half of the surplus
-    uint256 internal constant SHARE_BPS = 5000;
+    /// @dev Setter share used across tests: 40% of the surplus
+    uint256 internal constant SETTER_SHARE_BPS = 4000;
+
+    /// @dev LP share used across tests: 20% of the surplus
+    uint256 internal constant LP_SHARE_BPS = 2000;
 
     /*//////////////////////////////////////////////////////////////
                                VARIABLES

@@ -60,7 +60,7 @@ abstract contract RerouteHook_Test is Base_Test {
         address flags = hookAddress(0x4444);
         deployCodeTo(
             "RerouteHook.sol:RerouteHook",
-            abi.encode(manager, SHARE_BPS, IUniswapV3Factory(address(0)), address(0)),
+            abi.encode(manager, SETTER_SHARE_BPS, LP_SHARE_BPS, IUniswapV3Factory(address(0)), address(0)),
             flags
         );
         hook = RerouteHook(payable(flags));
