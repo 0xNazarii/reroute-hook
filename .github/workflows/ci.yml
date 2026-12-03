@@ -52,8 +52,9 @@ jobs:
       - name: "Install Foundry"
         uses: "foundry-rs/foundry-toolchain@v1"
 
+      # Size-check only src/: the test helpers compile v4-core's PoolManager, which is never deployed from here
       - name: "Build the contracts and print their size"
-        run: "forge build --sizes"
+        run: "forge build --sizes --skip test"
 
       - name: "Add build summary"
         run: |
