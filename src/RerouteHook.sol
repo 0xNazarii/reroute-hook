@@ -6,6 +6,7 @@ import { BaseHook } from "@openzeppelin/uniswap-hooks/base/BaseHook.sol";
 
 // Interfaces
 import { IPoolManager } from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
+import { IHooks } from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 import { IRerouteHook } from "@interfaces/IRerouteHook.sol";
 import { IUniswapV3Factory } from "@interfaces/util/IUniswapV3Factory.sol";
 import { IUniswapV3Pool } from "@interfaces/util/IUniswapV3Pool.sol";
@@ -23,7 +24,7 @@ import {
     toBeforeSwapDelta
 } from "@uniswap/v4-core/src/types/BeforeSwapDelta.sol";
 import { SwapParams } from "@uniswap/v4-core/src/types/PoolOperation.sol";
-import { Hop, StoredHop, Route } from "@types/Route.sol";
+import { Hop, StoredHop, Route, MAX_ROUTE_HOPS, HOP_V3, HOP_ZERO_FOR_ONE, HOP_UNWRAP_OUT } from "@types/Route.sol";
 
 // Libraries
 import { Hooks } from "@uniswap/v4-core/src/libraries/Hooks.sol";
@@ -51,13 +52,17 @@ contract RerouteHook is BaseHook, IRerouteHook, IUniswapV3SwapCallback {
     //////////////////////////////////////////////////////////////*/
 
     /// @inheritdoc IRerouteHook
-    uint256 public constant override MAX_HOPS = 3;
+    uint256 public constant override MAX_HOPS = MAX_ROUTE_HOPS;
 
     /// @dev Basis points denominator
     uint256 internal constant BPS = 10_000;
 
     /// @dev Native ETH as a v4 currency
     Currency internal constant NATIVE = Currency.wrap(address(0));
+
+    /// @dev Init code hash of Uniswap v3 pools, used to derive a pool's address from the factory, tokens and fee
+    bytes32 internal constant V3_POOL_INIT_CODE_HASH =
+        0xe34f199b19b2b4f47f68442619d555527d244f78a3297ea89325f843f87b8b54;
 
     /// @dev Transient slot holding the v3 pool allowed to call `uniswapV3SwapCallback`
     bytes32 internal constant EXPECTED_V3_POOL_SLOT = keccak256("RerouteHook.expectedV3Pool");
@@ -141,25 +146,24 @@ contract RerouteHook is BaseHook, IRerouteHook, IUniswapV3SwapCallback {
     {
         // Check the number of hops
         uint256 n = _hops.length;
-        if (n == 0 || n > MAX_HOPS) revert TooManyHops();
+        if (n == 0 || n > MAX_ROUTE_HOPS) revert TooManyHops();
 
-        // Replace the stored route, resolving each hop on the way
+        // Overwrite the stored route, resolving each hop on the way; hops past `hopCount` are ignored
         Route storage route = routes[_key.toId()][_zeroForOne];
-        delete route.hops;
         Currency target = _zeroForOne ? _key.currency1 : _key.currency0;
         Currency current = _zeroForOne ? _key.currency0 : _key.currency1;
         for (uint256 i = 0; i < n; i++) {
             StoredHop memory hop;
-            (hop, current) = _hops[i].v3Pool == address(0)
-                ? _resolveV4Hop(_hops[i], current)
-                : _resolveV3Hop(_hops, i, current, target);
-            route.hops.push(hop);
+            (hop, current) =
+                _hops[i].isV3 ? _resolveV3Hop(_hops, i, current, target) : _resolveV4Hop(_hops[i].v4Key, current);
+            route.hops[i] = hop;
         }
         // The last hop has to end on the swap's output
         if (!(current == target)) revert RouteDoesNotConnect();
 
         route.blockNumber = uint64(block.number);
         route.beneficiary = _beneficiary;
+        route.hopCount = uint8(n);
         emit RouteSet(_key.toId(), _zeroForOne, msg.sender, _beneficiary, n);
     }
 
@@ -226,12 +230,18 @@ contract RerouteHook is BaseHook, IRerouteHook, IUniswapV3SwapCallback {
         if (msg.sender != address(this)) revert NotSelf();
 
         // Copied to memory up front: a token along a v3 route can call back into setRoute mid-route
-        StoredHop[] memory hops = routes[_key.toId()][_zeroForOne].hops;
+        Route storage route = routes[_key.toId()][_zeroForOne];
+        uint256 n = route.hopCount;
+        StoredHop[] memory hops = new StoredHop[](n);
+        for (uint256 i = 0; i < n; i++) {
+            hops[i] = route.hops[i];
+        }
+
         Currency current = _zeroForOne ? _key.currency0 : _key.currency1;
         amountOut = _amountIn;
-        for (uint256 i = 0; i < hops.length; i++) {
-            (current, amountOut) = hops[i].v3Pool == address(0)
-                ? _swapV4(hops[i].v4Key, current, amountOut)
+        for (uint256 i = 0; i < n; i++) {
+            (current, amountOut) = hops[i].flags & HOP_V3 == 0
+                ? _swapV4(hops[i], current, amountOut)
                 : _swapV3(hops[i], current, amountOut);
         }
         if (amountOut <= _minOutExclusive) revert NotBetter(amountOut, _minOutExclusive);
@@ -276,23 +286,26 @@ contract RerouteHook is BaseHook, IRerouteHook, IUniswapV3SwapCallback {
 
     /// @dev Checks a v4 hop: no hook (which also excludes this pool) and it connects to `currencyIn`
     function _resolveV4Hop(
-        Hop calldata hop,
+        PoolKey calldata key,
         Currency currencyIn
     )
         internal
         pure
         returns (StoredHop memory stored, Currency currencyOut)
     {
-        PoolKey calldata key = hop.v4Key;
         if (address(key.hooks) != address(0)) revert HookedPoolNotAllowed();
         if (key.currency0 == currencyIn) currencyOut = key.currency1;
         else if (key.currency1 == currencyIn) currencyOut = key.currency0;
         else revert RouteDoesNotConnect();
-        stored.v4Key = key;
+        stored.a = Currency.unwrap(key.currency0);
+        stored.b = Currency.unwrap(key.currency1);
+        stored.fee = key.fee;
+        stored.tickSpacing = key.tickSpacing;
     }
 
-    /// @dev Checks a v3 hop: deployed by the v3 factory (the hook hands it tokens and trusts its callback) and it
-    ///      connects to `currencyIn`, wrapping native ETH. Decides whether its WETH output needs unwrapping.
+    /// @dev Checks a v3 hop: its pool is derived from the factory, so the hook only ever hands tokens to (and accepts
+    ///      callbacks from) pools the factory deployed. Wraps native ETH input and decides whether WETH output needs
+    ///      unwrapping.
     function _resolveV3Hop(
         Hop[] calldata hops,
         uint256 i,
@@ -303,21 +316,17 @@ contract RerouteHook is BaseHook, IRerouteHook, IUniswapV3SwapCallback {
         view
         returns (StoredHop memory stored, Currency currencyOut)
     {
-        IUniswapV3Pool pool = IUniswapV3Pool(hops[i].v3Pool);
-        (address token0, address token1) = (pool.token0(), pool.token1());
-        if (V3_FACTORY.getPool(token0, token1, pool.fee()) != address(pool)) revert NotV3FactoryPool();
-
         address tokenIn = currencyIn.isAddressZero() ? WETH : Currency.unwrap(currencyIn);
-        address tokenOut;
-        if (tokenIn == token0) tokenOut = token1;
-        else if (tokenIn == token1) tokenOut = token0;
-        else revert RouteDoesNotConnect();
+        address tokenOut = hops[i].v3TokenOut;
+        if (tokenOut == tokenIn) revert RouteDoesNotConnect();
+        address pool = _v3PoolAddress(tokenIn, tokenOut, hops[i].v3Fee);
+        if (pool.code.length == 0) revert V3PoolNotDeployed();
 
-        stored.v3Pool = address(pool);
-        stored.v3Token0 = token0;
-        stored.v3Token1 = token1;
-        stored.unwrapOut = tokenOut == WETH && _nextNeedsNative(hops, i, target);
-        currencyOut = stored.unwrapOut ? NATIVE : Currency.wrap(tokenOut);
+        bool unwrapOut = tokenOut == WETH && _nextNeedsNative(hops, i, target);
+        stored.a = pool;
+        stored.b = tokenOut;
+        stored.flags = HOP_V3 | (tokenIn < tokenOut ? HOP_ZERO_FOR_ONE : 0) | (unwrapOut ? HOP_UNWRAP_OUT : 0);
+        currencyOut = unwrapOut ? NATIVE : Currency.wrap(tokenOut);
     }
 
     /// @dev Whether the step after hop `i` takes native ETH rather than WETH
@@ -325,11 +334,20 @@ contract RerouteHook is BaseHook, IRerouteHook, IUniswapV3SwapCallback {
         if (i + 1 == hops.length) return target.isAddressZero();
         Hop calldata next = hops[i + 1];
         // v3 takes WETH
-        if (next.v3Pool != address(0)) return false;
+        if (next.isV3) return false;
         Currency c0 = next.v4Key.currency0;
         Currency c1 = next.v4Key.currency1;
         if (Currency.unwrap(c0) == WETH || Currency.unwrap(c1) == WETH) return false;
         return c0.isAddressZero() || c1.isAddressZero();
+    }
+
+    /// @dev The address of the v3 pool for two tokens and a fee tier, as the factory deploys it with CREATE2
+    function _v3PoolAddress(address tokenA, address tokenB, uint24 fee) internal view returns (address) {
+        (address token0, address token1) = tokenA < tokenB ? (tokenA, tokenB) : (tokenB, tokenA);
+        bytes32 salt = keccak256(abi.encode(token0, token1, fee));
+        return address(
+            uint160(uint256(keccak256(abi.encodePacked(hex"ff", address(V3_FACTORY), salt, V3_POOL_INIT_CODE_HASH))))
+        );
     }
 
     /*//////////////////////////////////////////////////////////////
@@ -387,13 +405,20 @@ contract RerouteHook is BaseHook, IRerouteHook, IUniswapV3SwapCallback {
 
     /// @dev Swaps `amountIn` of `currencyIn` through a v4 pool, as deltas in the PoolManager
     function _swapV4(
-        PoolKey memory key,
+        StoredHop memory hop,
         Currency currencyIn,
         uint256 amountIn
     )
         internal
         returns (Currency currencyOut, uint256 amountOut)
     {
+        PoolKey memory key = PoolKey({
+            currency0: Currency.wrap(hop.a),
+            currency1: Currency.wrap(hop.b),
+            fee: hop.fee,
+            tickSpacing: hop.tickSpacing,
+            hooks: IHooks(address(0))
+        });
         bool zeroForOne = key.currency0 == currencyIn;
         BalanceDelta delta = poolManager.swap(
             key,
@@ -422,16 +447,16 @@ contract RerouteHook is BaseHook, IRerouteHook, IUniswapV3SwapCallback {
     {
         bool wrapIn = currencyIn.isAddressZero();
         address tokenIn = wrapIn ? WETH : Currency.unwrap(currencyIn);
-        bool zeroForOne = tokenIn == hop.v3Token0;
-        address tokenOut = zeroForOne ? hop.v3Token1 : hop.v3Token0;
+        bool zeroForOne = hop.flags & HOP_ZERO_FOR_ONE != 0;
+        address tokenOut = hop.b;
 
         // Input: PoolManager -> this hook
         poolManager.take(currencyIn, address(this), amountIn);
         if (wrapIn) IWETH9(WETH).deposit{ value: amountIn }();
 
         // Swap, allowing only this pool to call back
-        _setExpectedPool(hop.v3Pool);
-        (int256 amount0, int256 amount1) = IUniswapV3Pool(hop.v3Pool)
+        _setExpectedPool(hop.a);
+        (int256 amount0, int256 amount1) = IUniswapV3Pool(hop.a)
             .swap(
                 address(this),
                 zeroForOne,
@@ -447,7 +472,7 @@ contract RerouteHook is BaseHook, IRerouteHook, IUniswapV3SwapCallback {
         amountOut = uint256(got);
 
         // Output: this hook -> PoolManager
-        if (hop.unwrapOut) {
+        if (hop.flags & HOP_UNWRAP_OUT != 0) {
             IWETH9(WETH).withdraw(amountOut);
             currencyOut = NATIVE;
             poolManager.settle{ value: amountOut }();

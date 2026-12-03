@@ -42,8 +42,8 @@ interface IRerouteHook {
     /// @notice Emitted when a route's hops do not lead from the swap's input to its output
     error RouteDoesNotConnect();
 
-    /// @notice Emitted when a route goes through a v3 pool not deployed by the v3 factory
-    error NotV3FactoryPool();
+    /// @notice Emitted when a v3 hop names a pool the v3 factory has not deployed
+    error V3PoolNotDeployed();
 
     /// @notice Emitted when a function meant for the hook's own self-calls is called by anyone else
     error NotSelf();

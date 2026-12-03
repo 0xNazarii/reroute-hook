@@ -118,9 +118,11 @@ abstract contract RerouteHook_Fork_Test is Fork_Test {
         vm.revertToState(snapshot);
     }
 
-    /// @dev A v3 hop through `pool`
-    function v3Hop(address pool) internal pure returns (Hop memory hop) {
-        hop.v3Pool = pool;
+    /// @dev A v3 hop to `tokenOut` through the `fee` tier pool
+    function v3Hop(address tokenOut, uint24 fee) internal pure returns (Hop memory hop) {
+        hop.isV3 = true;
+        hop.v3TokenOut = tokenOut;
+        hop.v3Fee = fee;
     }
 
     /// @dev A v4 hop through `key`

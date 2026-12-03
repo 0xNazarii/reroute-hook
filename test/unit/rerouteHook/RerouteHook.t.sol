@@ -96,7 +96,7 @@ abstract contract RerouteHook_Test is Base_Test {
     /// @dev A single v4 hop through `key`
     function v4Hops(PoolKey memory key) internal pure returns (Hop[] memory hops) {
         hops = new Hop[](1);
-        hops[0] = Hop({ v4Key: key, v3Pool: address(0) });
+        hops[0] = Hop({ v4Key: key, isV3: false, v3TokenOut: address(0), v3Fee: 0 });
     }
 
     /// @dev What `key` would pay for AMOUNT_IN token0 right now, without changing state

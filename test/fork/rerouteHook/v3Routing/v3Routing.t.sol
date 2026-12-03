@@ -9,13 +9,10 @@ import { IRerouteHook } from "@interfaces/IRerouteHook.sol";
 // Types
 import { PoolKey } from "@uniswap/v4-core/src/types/PoolKey.sol";
 import { Currency } from "@uniswap/v4-core/src/types/Currency.sol";
-import { Hop } from "@types/Route.sol";
+import { Hop, HOP_UNWRAP_OUT } from "@types/Route.sol";
 
 // Libraries
 import { Constants } from "@test/utils/Constants.sol";
-
-// Mocks
-import { MockV3Pool } from "@mocks/MockV3Pool.sol";
 
 // Test
 import { RerouteHook_Fork_Test } from "../RerouteHookFork.t.sol";
@@ -30,7 +27,7 @@ contract RerouteHook_v3Routing is RerouteHook_Fork_Test {
         uint256 amountIn = 10 ether;
         uint256 baseline = quoteHookPool(true, amountIn);
         Hop[] memory hops = new Hop[](1);
-        hops[0] = v3Hop(Constants.UNISWAP_V3_USDC_WETH_005);
+        hops[0] = v3Hop(Constants.USDC, 500);
         hook.setRoute(hookKey, true, hops, users.builder.account);
 
         // Act
@@ -48,9 +45,9 @@ contract RerouteHook_v3Routing is RerouteHook_Fork_Test {
         uint256 baseline = quoteHookPool(false, amountIn);
         uint256 builderBefore = users.builder.account.balance;
         Hop[] memory hops = new Hop[](1);
-        hops[0] = v3Hop(Constants.UNISWAP_V3_USDC_WETH_005);
+        hops[0] = v3Hop(Constants.WETH, 500);
         hook.setRoute(hookKey, false, hops, users.builder.account);
-        assertTrue(hook.getRoute(hookKey, false).hops[0].unwrapOut, "route should unwrap WETH to ETH");
+        assertTrue(hook.getRoute(hookKey, false).hops[0].flags & HOP_UNWRAP_OUT != 0, "route should unwrap WETH to ETH");
 
         // Act
         vm.recordLogs();
@@ -68,7 +65,7 @@ contract RerouteHook_v3Routing is RerouteHook_Fork_Test {
         Hop[] memory hops = new Hop[](2);
         hops[0] =
             v4Hop(PoolKey(Currency.wrap(Constants.ETH), Currency.wrap(Constants.USDT), 3000, 60, IHooks(address(0))));
-        hops[1] = v3Hop(Constants.UNISWAP_V3_USDC_USDT_001);
+        hops[1] = v3Hop(Constants.USDC, 100);
         hook.setRoute(hookKey, true, hops, users.builder.account);
 
         // Act
@@ -80,13 +77,13 @@ contract RerouteHook_v3Routing is RerouteHook_Fork_Test {
         assertHookEmpty();
     }
 
-    function test_v3Routing_RevertsWhenPoolNotFromV3Factory() public {
-        // Arrange
+    function test_v3Routing_RevertsWhenV3PoolNotDeployed() public {
+        // Arrange: there is no 0.0777% fee tier, so no pool at the derived address
         Hop[] memory hops = new Hop[](1);
-        hops[0] = v3Hop(address(new MockV3Pool(Constants.USDC, Constants.WETH)));
+        hops[0] = v3Hop(Constants.USDC, 777);
 
         // Act & Assert
-        vm.expectRevert(IRerouteHook.NotV3FactoryPool.selector);
+        vm.expectRevert(IRerouteHook.V3PoolNotDeployed.selector);
         hook.setRoute(hookKey, true, hops, users.builder.account);
     }
 }

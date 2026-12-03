@@ -6,9 +6,10 @@ route setter and the pool's LPs.
 
 ## How it works
 
-1. **Set a route** (`setRoute`): anyone can store a route of up to 3 hops for a pool and direction. Each hop is a v4
-   pool with no hook or a v3 pool deployed by the v3 factory. The route is valid only in the block it was set in. In
-   practice the builder, or a searcher bundling `[setRoute, userSwap]`, places it before the swap.
+1. **Set a route** (`setRoute`): anyone can store a route of up to 3 hops for a pool and direction. A hop is either a v4
+   pool with no hook (given as its `PoolKey`) or a v3 hop (given as its output token and fee tier). The route is valid
+   only in the block it was set in. In practice the builder, or a searcher bundling `[setRoute, userSwap]`, places it
+   before the swap.
 2. **Swap** (`beforeSwap`), exact-input only:
    - Quote this pool for the swap (real swap in a self-call that reverts with the result).
    - Run the route in a self-call that reverts unless every hop fills in full and the output beats that quote.
@@ -31,13 +32,16 @@ unwrapped when the next hop or the swap's output is native ETH. Nothing is left 
 - Swapper output is at least what this pool would have paid (`baselineOut`), quoted at the same state in the same call.
 - v4 hops must have no hook. This rules out re-entry through hooks, and also routing into market-maker hooks, whose
   quotes the backtest found to be mostly stale.
-- v3 hops must be pools the v3 factory deployed. The hook hands them tokens and only accepts the swap callback from the
-  pool it is swapping on.
+- A v3 hop's pool is not taken from the caller: the hook derives its address from the v3 factory, the two tokens and the
+  fee (CREATE2), and rejects it if nothing is deployed there. So the hook only hands tokens to pools the factory
+  deployed, and only accepts the swap callback from the pool it is swapping on.
 - A token along a route can call back into `setRoute` mid-swap; the hook reads the hops and the beneficiary before
   running the route, so this cannot redirect the swap or the payout.
 - Exact-input only. Exact-output swaps pass through.
 - One route per pool and direction per block, last write wins.
 - Both shares are set at deployment and together cannot exceed 100% of the surplus.
+- Routes are stored packed, two storage slots per hop, so `setRoute` (called by builders every block) and the reroute
+  path read and write as little as possible.
 
 ## Open questions
 
@@ -93,7 +97,6 @@ test/
 │   ├── Fork.t.sol            mainnet fork base, skipped without ETH_RPC_URL
 │   ├── rerouteHook/          v3 routing against real mainnet pools
 │   └── mainnetCases/         the table above, replayed right before each transaction
-├── mocks/
 └── utils/                    Constants, Types
 ```
 

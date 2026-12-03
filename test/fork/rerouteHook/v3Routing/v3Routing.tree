@@ -5,5 +5,5 @@ v3Routing.t.sol
 │   └── it should unwrap the WETH, beat the pool and split the surplus between swapper, setter and LPs
 ├── when the route is a v4 pool then a v3 pool
 │   └── it should beat the pool and split the surplus between swapper, setter and LPs
-└── when a v3 hop was not deployed by the v3 factory
+└── when no v3 pool is deployed for the hop's tokens and fee
     └── it should revert

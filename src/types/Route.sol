@@ -4,26 +4,42 @@ pragma solidity 0.8.26;
 // Types
 import { PoolKey } from "@uniswap/v4-core/src/types/PoolKey.sol";
 
-/// @dev One hop of a route as given to `setRoute`: a v4 pool, or a v3 pool when `v3Pool` is set
+/// @dev Maximum hops in a route; `Route.hops` is sized to it
+uint256 constant MAX_ROUTE_HOPS = 3;
+
+/// @dev `StoredHop.flags`: the hop is a Uniswap v3 pool
+uint8 constant HOP_V3 = 1;
+
+/// @dev `StoredHop.flags`: a v3 hop swaps token0 for token1
+uint8 constant HOP_ZERO_FOR_ONE = 2;
+
+/// @dev `StoredHop.flags`: a v3 hop outputs WETH but the next step needs native ETH
+uint8 constant HOP_UNWRAP_OUT = 4;
+
+/// @dev One hop of a route as given to `setRoute`
 struct Hop {
-    /// @dev The v4 pool to swap through, ignored for a v3 hop; must have no hook
+    /// @dev The v4 pool to swap through; must have no hook. Ignored for a v3 hop.
     PoolKey v4Key;
-    /// @dev The v3 pool to swap through, or the zero address for a v4 hop; must come from the v3 factory
-    address v3Pool;
+    /// @dev True for a Uniswap v3 hop
+    bool isV3;
+    /// @dev A v3 hop's output token (WETH for ETH); the pool is derived from the input token, this and `v3Fee`
+    address v3TokenOut;
+    /// @dev A v3 hop's fee tier
+    uint24 v3Fee;
 }
 
-/// @dev One hop of a route as stored, with what execution needs resolved when the route is set
+/// @dev One hop of a route as stored, packed into two slots
 struct StoredHop {
-    /// @dev The v4 pool to swap through, ignored for a v3 hop
-    PoolKey v4Key;
-    /// @dev The v3 pool to swap through, or the zero address for a v4 hop
-    address v3Pool;
-    /// @dev The v3 pool's token0
-    address v3Token0;
-    /// @dev The v3 pool's token1
-    address v3Token1;
-    /// @dev True when a v3 hop outputs WETH but the next step needs native ETH
-    bool unwrapOut;
+    /// @dev v4: currency0. v3: the pool.
+    address a;
+    /// @dev v4: the pool's fee. v3: unused.
+    uint24 fee;
+    /// @dev v4: the pool's tick spacing. v3: unused.
+    int24 tickSpacing;
+    /// @dev `HOP_*` flags
+    uint8 flags;
+    /// @dev v4: currency1. v3: the output token.
+    address b;
 }
 
 /// @dev A route for one pool and swap direction, valid for a single block
@@ -32,6 +48,8 @@ struct Route {
     uint64 blockNumber;
     /// @dev Receives the route setter's share of the surplus
     address beneficiary;
-    /// @dev The hops, in swap order
-    StoredHop[] hops;
+    /// @dev The number of hops used in `hops`
+    uint8 hopCount;
+    /// @dev The hops, in swap order; only the first `hopCount` are used
+    StoredHop[MAX_ROUTE_HOPS] hops;
 }
