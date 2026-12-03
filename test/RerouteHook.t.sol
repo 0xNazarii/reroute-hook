@@ -29,7 +29,8 @@ contract RerouteHookTest is Test, Deployers {
         deployFreshManagerAndRouters();
         deployMintAndApprove2Currencies();
 
-        address flags = address(uint160(Hooks.BEFORE_SWAP_FLAG | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG) ^ (0x4444 << 144));
+        address flags =
+            address(uint160(Hooks.BEFORE_SWAP_FLAG | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG) ^ (0x4444 << 144));
         deployCodeTo("RerouteHook.sol:RerouteHook", abi.encode(manager, SHARE_BPS), flags);
         hook = RerouteHook(flags);
 
@@ -46,7 +47,9 @@ contract RerouteHookTest is Test, Deployers {
     function _addLiquidity(PoolKey memory key, int256 liquidity) internal {
         modifyLiquidityRouter.modifyLiquidity(
             // -600..600 is aligned with the tick spacing of every fee tier used here (10, 60, 200)
-            key, ModifyLiquidityParams({tickLower: -600, tickUpper: 600, liquidityDelta: liquidity, salt: 0}), ""
+            key,
+            ModifyLiquidityParams({tickLower: -600, tickUpper: 600, liquidityDelta: liquidity, salt: 0}),
+            ""
         );
     }
 

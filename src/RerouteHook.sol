@@ -10,7 +10,11 @@ import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {BalanceDelta} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
-import {BeforeSwapDelta, BeforeSwapDeltaLibrary, toBeforeSwapDelta} from "@uniswap/v4-core/src/types/BeforeSwapDelta.sol";
+import {
+    BeforeSwapDelta,
+    BeforeSwapDeltaLibrary,
+    toBeforeSwapDelta
+} from "@uniswap/v4-core/src/types/BeforeSwapDelta.sol";
 import {SwapParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
 
 /// @title RerouteHook
@@ -97,7 +101,9 @@ contract RerouteHook is BaseHook {
         r.blockNumber = uint64(block.number);
         r.beneficiary = beneficiary;
         delete r.hops;
-        for (uint256 i; i < n; ++i) r.hops.push(hops[i]);
+        for (uint256 i; i < n; ++i) {
+            r.hops.push(hops[i]);
+        }
 
         emit RouteSet(key.toId(), zeroForOne, msg.sender, beneficiary, n);
     }
@@ -146,11 +152,7 @@ contract RerouteHook is BaseHook {
         // Hook takes the whole input (so this pool swaps nothing) and owes the swapper `swapperOut`.
         // The route swaps above left this hook owing `amountIn` of the input and holding `routeOut`
         // of the output, so these deltas net to zero.
-        return (
-            this.beforeSwap.selector,
-            toBeforeSwapDelta(amountIn.toInt128(), -swapperOut.toInt128()),
-            0
-        );
+        return (this.beforeSwap.selector, toBeforeSwapDelta(amountIn.toInt128(), -swapperOut.toInt128()), 0);
     }
 
     /// @notice Runs the stored route for `amountIn`. Reverts unless it fills in full and beats
