@@ -1,0 +1,5 @@
+constructor.t.sol
+├── when the setter share is at most 100%
+│   └── it should store the share, the v3 factory and WETH
+└── when the setter share is above 100%
+    └── it should revert

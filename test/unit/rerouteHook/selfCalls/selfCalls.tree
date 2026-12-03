@@ -1,0 +1,5 @@
+selfCalls.t.sol
+├── when executeRoute is called by anyone but the hook
+│   └── it should revert
+└── when simulateThisPool is called by anyone but the hook
+    └── it should revert

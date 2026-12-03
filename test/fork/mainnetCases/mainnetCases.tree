@@ -1,0 +1,4 @@
+mainnetCases.t.sol
+└── when replaying each README case right before its transaction
+    ├── it should reproduce the swap's actual output from the pool it used
+    └── it should find the better route paying more

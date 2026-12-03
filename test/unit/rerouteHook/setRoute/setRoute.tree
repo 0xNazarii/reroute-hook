@@ -1,0 +1,10 @@
+setRoute.t.sol
+├── when the route has no hops or more than three
+│   └── it should revert
+├── when a v4 hop has a hook
+│   └── it should revert
+├── when the hops do not lead from the swap's input to its output
+│   └── it should revert
+└── when the route is valid
+    ├── it should store the route for the current block
+    └── it should replace a previous route

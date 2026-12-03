@@ -1,136 +1,188 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.26;
 
-import {BaseHook} from "@openzeppelin/uniswap-hooks/base/BaseHook.sol";
-import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
-import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
-import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
-import {SafeCast} from "@uniswap/v4-core/src/libraries/SafeCast.sol";
-import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
-import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
-import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
-import {BalanceDelta} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
+// Contracts
+import { BaseHook } from "@openzeppelin/uniswap-hooks/base/BaseHook.sol";
+
+// Interfaces
+import { IPoolManager } from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
+import { IRerouteHook } from "@interfaces/IRerouteHook.sol";
+import { IUniswapV3Factory } from "@interfaces/util/IUniswapV3Factory.sol";
+import { IUniswapV3Pool } from "@interfaces/util/IUniswapV3Pool.sol";
+import { IUniswapV3SwapCallback } from "@interfaces/util/IUniswapV3SwapCallback.sol";
+import { IWETH9 } from "@interfaces/util/IWETH9.sol";
+
+// Types
+import { PoolKey } from "@uniswap/v4-core/src/types/PoolKey.sol";
+import { PoolId, PoolIdLibrary } from "@uniswap/v4-core/src/types/PoolId.sol";
+import { Currency, CurrencyLibrary } from "@uniswap/v4-core/src/types/Currency.sol";
+import { BalanceDelta } from "@uniswap/v4-core/src/types/BalanceDelta.sol";
 import {
     BeforeSwapDelta,
     BeforeSwapDeltaLibrary,
     toBeforeSwapDelta
 } from "@uniswap/v4-core/src/types/BeforeSwapDelta.sol";
-import {SwapParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
+import { SwapParams } from "@uniswap/v4-core/src/types/PoolOperation.sol";
+import { Hop, StoredHop, Route } from "@types/Route.sol";
 
-/// @title RerouteHook
-/// @notice Lets whoever builds the block point a swap on this pool at a better v4 route for the
-/// current block. The swapper always gets at least what this pool would have given them; the extra
-/// output is split between the swapper and the route setter's beneficiary.
-/// @dev MVP scope: exact-input swaps only, v4 pools only, routed pools must have no hook.
-/// Exact-output swaps and swaps with no route for this block go through this pool unchanged.
-contract RerouteHook is BaseHook {
+// Libraries
+import { Hooks } from "@uniswap/v4-core/src/libraries/Hooks.sol";
+import { TickMath } from "@uniswap/v4-core/src/libraries/TickMath.sol";
+import { SafeCast } from "@uniswap/v4-core/src/libraries/SafeCast.sol";
+
+/// @title Reroute Hook
+/// @notice Lets whoever builds the block point a swap on this pool at a better route for the current block. The
+///         swapper always gets at least what this pool would have given them; the extra output is split between the
+///         swapper and the route setter's beneficiary.
+/// @dev Exact-input swaps only. A route is up to 3 hops, each either a v4 pool with no hook or a Uniswap v3 pool
+///      deployed by the v3 factory. v3 works in WETH; native ETH is wrapped going into a v3 hop and unwrapped coming
+///      out when the next hop or the swap's output is native ETH. Exact-output swaps and swaps with no route for this
+///      block go through this pool unchanged.
+contract RerouteHook is BaseHook, IRerouteHook, IUniswapV3SwapCallback {
     using PoolIdLibrary for PoolKey;
+    using CurrencyLibrary for Currency;
     using SafeCast for uint256;
     using SafeCast for int256;
 
-    uint256 public constant MAX_HOPS = 3;
+    /*//////////////////////////////////////////////////////////////
+                               CONSTANTS
+    //////////////////////////////////////////////////////////////*/
+
+    /// @inheritdoc IRerouteHook
+    uint256 public constant override MAX_HOPS = 3;
+
+    /// @dev Basis points denominator
     uint256 internal constant BPS = 10_000;
 
-    /// @notice Share of the surplus (route output minus this pool's output) paid to the route
-    /// setter's beneficiary. The rest goes to the swapper.
-    uint256 public immutable setterShareBps;
+    /// @dev Native ETH as a v4 currency
+    Currency internal constant NATIVE = Currency.wrap(address(0));
 
-    struct Route {
-        uint64 blockNumber; // route is only valid in this block
-        address beneficiary; // receives the setter's share of the surplus
-        PoolKey[] hops; // v4 pools, in swap order, each with no hook
-    }
+    /// @dev Transient slot holding the v3 pool allowed to call `uniswapV3SwapCallback`
+    bytes32 internal constant EXPECTED_V3_POOL_SLOT = keccak256("RerouteHook.expectedV3Pool");
 
-    /// poolId => zeroForOne => route for the current block
-    mapping(PoolId => mapping(bool => Route)) internal routes;
+    /*//////////////////////////////////////////////////////////////
+                               IMMUTABLES
+    //////////////////////////////////////////////////////////////*/
 
-    event RouteSet(PoolId indexed poolId, bool zeroForOne, address indexed setter, address beneficiary, uint256 hops);
-    event Rerouted(
-        PoolId indexed poolId,
-        bool zeroForOne,
-        uint256 amountIn,
-        uint256 baselineOut,
-        uint256 routeOut,
-        uint256 swapperOut,
-        uint256 setterOut,
-        address beneficiary
-    );
+    /// @inheritdoc IRerouteHook
+    uint256 public immutable override SETTER_SHARE_BPS;
 
-    error TooManyHops();
-    error HookedPoolNotAllowed();
-    error RouteDoesNotConnect();
-    error NotSelf();
-    error PartialFill();
-    error NotBetter(uint256 routeOut, uint256 baselineOut);
-    error BaselineQuote(uint256 out);
-    error InvalidShare();
+    /// @notice The Uniswap v3 factory that v3 hops must come from
+    IUniswapV3Factory public immutable V3_FACTORY;
 
-    constructor(IPoolManager _poolManager, uint256 _setterShareBps) BaseHook(_poolManager) {
+    /// @notice Wrapped ether, the token v3 pools use for ETH
+    address public immutable WETH;
+
+    /*//////////////////////////////////////////////////////////////
+                                 STATE
+    //////////////////////////////////////////////////////////////*/
+
+    /// @notice The route for each pool and swap direction
+    mapping(PoolId poolId => mapping(bool zeroForOne => Route route)) internal routes;
+
+    /*//////////////////////////////////////////////////////////////
+                              CONSTRUCTOR
+    //////////////////////////////////////////////////////////////*/
+
+    constructor(
+        IPoolManager _poolManager,
+        uint256 _setterShareBps,
+        IUniswapV3Factory _v3Factory,
+        address _weth
+    )
+        BaseHook(_poolManager)
+    {
+        // A deployment without v3 routing passes the zero address for the factory and WETH
         if (_setterShareBps > BPS) revert InvalidShare();
-        setterShareBps = _setterShareBps;
+        SETTER_SHARE_BPS = _setterShareBps;
+        V3_FACTORY = _v3Factory;
+        WETH = _weth;
     }
 
-    function getHookPermissions() public pure override returns (Hooks.Permissions memory p) {
-        p.beforeSwap = true;
-        p.beforeSwapReturnDelta = true;
+    /*//////////////////////////////////////////////////////////////
+                                RECEIVE
+    //////////////////////////////////////////////////////////////*/
+
+    /// @notice Native ETH arrives from the PoolManager (taking ETH into a v3 hop) and from WETH (unwrapping)
+    receive() external payable {
+        if (msg.sender != address(poolManager) && msg.sender != WETH) revert UnexpectedEth();
     }
 
-    // ---------------------------------------------------------------------------------------------
-    // Route setting
-    // ---------------------------------------------------------------------------------------------
+    /*//////////////////////////////////////////////////////////////
+                              PERMISSIONS
+    //////////////////////////////////////////////////////////////*/
 
-    /// @notice Set the route used for swaps in `key`'s `zeroForOne` direction for the rest of this
-    /// block. Permissionless: the block builder decides ordering, and the swapper is protected by
-    /// the baseline check, so a bad route only means the swap falls back to this pool.
-    function setRoute(PoolKey calldata key, bool zeroForOne, PoolKey[] calldata hops, address beneficiary) external {
-        uint256 n = hops.length;
+    /// @notice The hook runs before every swap and can take over the swap's accounting
+    function getHookPermissions() public pure override returns (Hooks.Permissions memory permissions) {
+        permissions.beforeSwap = true;
+        permissions.beforeSwapReturnDelta = true;
+    }
+
+    /*//////////////////////////////////////////////////////////////
+                                 ROUTE
+    //////////////////////////////////////////////////////////////*/
+
+    /// @inheritdoc IRerouteHook
+    function setRoute(
+        PoolKey calldata _key,
+        bool _zeroForOne,
+        Hop[] calldata _hops,
+        address _beneficiary
+    )
+        external
+        override
+    {
+        // Check the number of hops
+        uint256 n = _hops.length;
         if (n == 0 || n > MAX_HOPS) revert TooManyHops();
 
-        Currency current = zeroForOne ? key.currency0 : key.currency1;
-        Currency target = zeroForOne ? key.currency1 : key.currency0;
-        for (uint256 i; i < n; ++i) {
-            // routed pools must not call back into anything: no hook, and not this pool
-            if (address(hops[i].hooks) != address(0)) revert HookedPoolNotAllowed();
-            if (hops[i].currency0 == current) current = hops[i].currency1;
-            else if (hops[i].currency1 == current) current = hops[i].currency0;
-            else revert RouteDoesNotConnect();
+        // Replace the stored route, resolving each hop on the way
+        Route storage route = routes[_key.toId()][_zeroForOne];
+        delete route.hops;
+        Currency target = _zeroForOne ? _key.currency1 : _key.currency0;
+        Currency current = _zeroForOne ? _key.currency0 : _key.currency1;
+        for (uint256 i = 0; i < n; i++) {
+            StoredHop memory hop;
+            (hop, current) = _hops[i].v3Pool == address(0)
+                ? _resolveV4Hop(_hops[i], current)
+                : _resolveV3Hop(_hops, i, current, target);
+            route.hops.push(hop);
         }
+        // The last hop has to end on the swap's output
         if (!(current == target)) revert RouteDoesNotConnect();
 
-        Route storage r = routes[key.toId()][zeroForOne];
-        r.blockNumber = uint64(block.number);
-        r.beneficiary = beneficiary;
-        delete r.hops;
-        for (uint256 i; i < n; ++i) {
-            r.hops.push(hops[i]);
-        }
-
-        emit RouteSet(key.toId(), zeroForOne, msg.sender, beneficiary, n);
+        route.blockNumber = uint64(block.number);
+        route.beneficiary = _beneficiary;
+        emit RouteSet(_key.toId(), _zeroForOne, msg.sender, _beneficiary, n);
     }
 
-    function getRoute(PoolKey calldata key, bool zeroForOne) external view returns (Route memory) {
-        return routes[key.toId()][zeroForOne];
-    }
+    /*//////////////////////////////////////////////////////////////
+                                  SWAP
+    //////////////////////////////////////////////////////////////*/
 
-    // ---------------------------------------------------------------------------------------------
-    // Swap path
-    // ---------------------------------------------------------------------------------------------
-
-    function _beforeSwap(address, PoolKey calldata key, SwapParams calldata params, bytes calldata)
+    /// @dev Reroutes an exact-input swap when a route is set for this block and it beats the pool
+    function _beforeSwap(
+        address,
+        PoolKey calldata key,
+        SwapParams calldata params,
+        bytes calldata
+    )
         internal
         override
         returns (bytes4, BeforeSwapDelta, uint24)
     {
+        // Exact-output swaps (amountSpecified > 0) and swaps with no route for this block go through the pool
         Route storage route = routes[key.toId()][params.zeroForOne];
-        // exact-output (amountSpecified > 0) and swaps without a route for this block go through the pool
         if (params.amountSpecified >= 0 || route.blockNumber != block.number) {
             return (this.beforeSwap.selector, BeforeSwapDeltaLibrary.ZERO_DELTA, 0);
         }
 
+        // Read before running the route: a token along a v3 route can call back into setRoute
+        address beneficiary = route.beneficiary;
         uint256 amountIn = uint256(-params.amountSpecified);
         uint256 baselineOut = _quoteThisPool(key, params);
 
-        // Execute the route in a self-call so a worse or partially filled route rolls back cleanly.
+        // Execute the route in a self-call so a worse or partially filled route rolls back cleanly
         uint256 routeOut;
         try this.executeRoute(key, params.zeroForOne, amountIn, baselineOut) returns (uint256 out) {
             routeOut = out;
@@ -138,77 +190,273 @@ contract RerouteHook is BaseHook {
             return (this.beforeSwap.selector, BeforeSwapDeltaLibrary.ZERO_DELTA, 0);
         }
 
-        uint256 surplus = routeOut - baselineOut;
-        uint256 setterOut = surplus * setterShareBps / BPS;
-        uint256 swapperOut = routeOut - setterOut;
+        // Pay the setter its share of the surplus
+        uint256 swapperOut = _paySetter(key, params.zeroForOne, amountIn, baselineOut, routeOut, beneficiary);
 
-        Currency currencyOut = params.zeroForOne ? key.currency1 : key.currency0;
-        if (setterOut > 0) poolManager.take(currencyOut, route.beneficiary, setterOut);
-
-        emit Rerouted(
-            key.toId(), params.zeroForOne, amountIn, baselineOut, routeOut, swapperOut, setterOut, route.beneficiary
-        );
-
-        // Hook takes the whole input (so this pool swaps nothing) and owes the swapper `swapperOut`.
-        // The route swaps above left this hook owing `amountIn` of the input and holding `routeOut`
-        // of the output, so these deltas net to zero.
+        // The hook takes the whole input (so this pool swaps nothing) and owes the swapper `swapperOut`. The route
+        // left this hook owing `amountIn` of the input and holding `routeOut` of the output in the PoolManager, so
+        // these deltas net to zero
         return (this.beforeSwap.selector, toBeforeSwapDelta(amountIn.toInt128(), -swapperOut.toInt128()), 0);
     }
 
-    /// @notice Runs the stored route for `amountIn`. Reverts unless it fills in full and beats
-    /// `minOutExclusive`. Only callable by this hook, from inside an unlocked PoolManager.
-    function executeRoute(PoolKey calldata key, bool zeroForOne, uint256 amountIn, uint256 minOutExclusive)
+    /*//////////////////////////////////////////////////////////////
+                               SELF-CALLS
+    //////////////////////////////////////////////////////////////*/
+
+    /// @inheritdoc IRerouteHook
+    /// @dev Each hop starts and ends as PoolManager deltas on this hook: a v4 hop swaps in place; a v3 hop takes its
+    ///      input out of the PoolManager, swaps on v3, and settles its output back in
+    function executeRoute(
+        PoolKey calldata _key,
+        bool _zeroForOne,
+        uint256 _amountIn,
+        uint256 _minOutExclusive
+    )
         external
-        returns (uint256 amount)
+        override
+        returns (uint256 amountOut)
     {
         if (msg.sender != address(this)) revert NotSelf();
-        PoolKey[] storage hops = routes[key.toId()][zeroForOne].hops;
-        Currency current = zeroForOne ? key.currency0 : key.currency1;
-        amount = amountIn;
-        for (uint256 i; i < hops.length; ++i) {
-            PoolKey memory hop = hops[i];
-            bool hopZeroForOne = hop.currency0 == current;
-            BalanceDelta d = poolManager.swap(
-                hop,
-                SwapParams({
-                    zeroForOne: hopZeroForOne,
-                    amountSpecified: -amount.toInt256(),
-                    sqrtPriceLimitX96: hopZeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1
-                }),
-                ""
-            );
-            (int128 paid, int128 got) = hopZeroForOne ? (d.amount0(), d.amount1()) : (d.amount1(), d.amount0());
-            if (uint256(int256(-paid)) != amount) revert PartialFill();
-            amount = uint256(int256(got));
-            current = hopZeroForOne ? hop.currency1 : hop.currency0;
+
+        // Copied to memory up front: a token along a v3 route can call back into setRoute mid-route
+        StoredHop[] memory hops = routes[_key.toId()][_zeroForOne].hops;
+        Currency current = _zeroForOne ? _key.currency0 : _key.currency1;
+        amountOut = _amountIn;
+        for (uint256 i = 0; i < hops.length; i++) {
+            (current, amountOut) = hops[i].v3Pool == address(0)
+                ? _swapV4(hops[i].v4Key, current, amountOut)
+                : _swapV3(hops[i], current, amountOut);
         }
-        if (amount <= minOutExclusive) revert NotBetter(amount, minOutExclusive);
+        if (amountOut <= _minOutExclusive) revert NotBetter(amountOut, _minOutExclusive);
     }
 
-    /// @dev What this pool would pay for `params` right now: swap it for real inside a self-call
-    /// and revert with the result. The PoolManager does not call a hook for swaps the hook itself
-    /// makes, so this does not re-enter `_beforeSwap`.
-    function _quoteThisPool(PoolKey calldata key, SwapParams calldata params) internal returns (uint256) {
+    /// @inheritdoc IRerouteHook
+    /// @dev The PoolManager does not call a hook for swaps the hook itself makes, so this does not re-enter
+    ///      `_beforeSwap`
+    function simulateThisPool(PoolKey calldata _key, SwapParams calldata _params) external override {
+        if (msg.sender != address(this)) revert NotSelf();
+        BalanceDelta delta = poolManager.swap(_key, _params, "");
+        int128 out = _params.zeroForOne ? delta.amount1() : delta.amount0();
+        revert BaselineQuote(uint256(int256(out)));
+    }
+
+    /*//////////////////////////////////////////////////////////////
+                              V3 CALLBACK
+    //////////////////////////////////////////////////////////////*/
+
+    /// @inheritdoc IUniswapV3SwapCallback
+    function uniswapV3SwapCallback(int256 _amount0Delta, int256 _amount1Delta, bytes calldata _data) external {
+        // Only the v3 pool the hook is swapping on right now
+        if (msg.sender != _expectedPool()) revert UnexpectedCallback();
+        // Pay the pool the input it is owed
+        address tokenIn = abi.decode(_data, (address));
+        uint256 owed = uint256(_amount0Delta > 0 ? _amount0Delta : _amount1Delta);
+        Currency.wrap(tokenIn).transfer(msg.sender, owed);
+    }
+
+    /*//////////////////////////////////////////////////////////////
+                                GETTERS
+    //////////////////////////////////////////////////////////////*/
+
+    /// @inheritdoc IRerouteHook
+    function getRoute(PoolKey calldata _key, bool _zeroForOne) external view override returns (Route memory) {
+        return routes[_key.toId()][_zeroForOne];
+    }
+
+    /*//////////////////////////////////////////////////////////////
+                           INTERNAL - ROUTE
+    //////////////////////////////////////////////////////////////*/
+
+    /// @dev Checks a v4 hop: no hook (which also excludes this pool) and it connects to `currencyIn`
+    function _resolveV4Hop(
+        Hop calldata hop,
+        Currency currencyIn
+    )
+        internal
+        pure
+        returns (StoredHop memory stored, Currency currencyOut)
+    {
+        PoolKey calldata key = hop.v4Key;
+        if (address(key.hooks) != address(0)) revert HookedPoolNotAllowed();
+        if (key.currency0 == currencyIn) currencyOut = key.currency1;
+        else if (key.currency1 == currencyIn) currencyOut = key.currency0;
+        else revert RouteDoesNotConnect();
+        stored.v4Key = key;
+    }
+
+    /// @dev Checks a v3 hop: deployed by the v3 factory (the hook hands it tokens and trusts its callback) and it
+    ///      connects to `currencyIn`, wrapping native ETH. Decides whether its WETH output needs unwrapping.
+    function _resolveV3Hop(
+        Hop[] calldata hops,
+        uint256 i,
+        Currency currencyIn,
+        Currency target
+    )
+        internal
+        view
+        returns (StoredHop memory stored, Currency currencyOut)
+    {
+        IUniswapV3Pool pool = IUniswapV3Pool(hops[i].v3Pool);
+        (address token0, address token1) = (pool.token0(), pool.token1());
+        if (V3_FACTORY.getPool(token0, token1, pool.fee()) != address(pool)) revert NotV3FactoryPool();
+
+        address tokenIn = currencyIn.isAddressZero() ? WETH : Currency.unwrap(currencyIn);
+        address tokenOut;
+        if (tokenIn == token0) tokenOut = token1;
+        else if (tokenIn == token1) tokenOut = token0;
+        else revert RouteDoesNotConnect();
+
+        stored.v3Pool = address(pool);
+        stored.v3Token0 = token0;
+        stored.v3Token1 = token1;
+        stored.unwrapOut = tokenOut == WETH && _nextNeedsNative(hops, i, target);
+        currencyOut = stored.unwrapOut ? NATIVE : Currency.wrap(tokenOut);
+    }
+
+    /// @dev Whether the step after hop `i` takes native ETH rather than WETH
+    function _nextNeedsNative(Hop[] calldata hops, uint256 i, Currency target) internal view returns (bool) {
+        if (i + 1 == hops.length) return target.isAddressZero();
+        Hop calldata next = hops[i + 1];
+        // v3 takes WETH
+        if (next.v3Pool != address(0)) return false;
+        Currency c0 = next.v4Key.currency0;
+        Currency c1 = next.v4Key.currency1;
+        if (Currency.unwrap(c0) == WETH || Currency.unwrap(c1) == WETH) return false;
+        return c0.isAddressZero() || c1.isAddressZero();
+    }
+
+    /*//////////////////////////////////////////////////////////////
+                            INTERNAL - SWAP
+    //////////////////////////////////////////////////////////////*/
+
+    /// @dev What this pool would pay for `params` right now: swap it for real inside a self-call that reverts with
+    ///      the result
+    function _quoteThisPool(PoolKey calldata key, SwapParams calldata params) internal returns (uint256 out) {
         try this.simulateThisPool(key, params) {
-            revert(); // unreachable: simulateThisPool always reverts
+            // Unreachable: simulateThisPool always reverts
+            revert SimulationDidNotRevert();
         } catch (bytes memory reason) {
+            // Bubble up anything that is not the quote
             if (reason.length != 36 || bytes4(reason) != BaselineQuote.selector) {
                 assembly ("memory-safe") {
                     revert(add(reason, 32), mload(reason))
                 }
             }
-            uint256 out;
             assembly ("memory-safe") {
                 out := mload(add(reason, 36))
             }
-            return out;
         }
     }
 
-    function simulateThisPool(PoolKey calldata key, SwapParams calldata params) external {
-        if (msg.sender != address(this)) revert NotSelf();
-        BalanceDelta d = poolManager.swap(key, params, "");
-        int128 out = params.zeroForOne ? d.amount1() : d.amount0();
-        revert BaselineQuote(uint256(int256(out)));
+    /// @dev Pays the setter's share of the surplus out of the route's output; returns the swapper's part
+    function _paySetter(
+        PoolKey calldata key,
+        bool zeroForOne,
+        uint256 amountIn,
+        uint256 baselineOut,
+        uint256 routeOut,
+        address beneficiary
+    )
+        internal
+        returns (uint256 swapperOut)
+    {
+        uint256 setterOut = (routeOut - baselineOut) * SETTER_SHARE_BPS / BPS;
+        swapperOut = routeOut - setterOut;
+        if (setterOut > 0) poolManager.take(zeroForOne ? key.currency1 : key.currency0, beneficiary, setterOut);
+        emit Rerouted(key.toId(), zeroForOne, amountIn, baselineOut, routeOut, swapperOut, setterOut, beneficiary);
+    }
+
+    /// @dev Swaps `amountIn` of `currencyIn` through a v4 pool, as deltas in the PoolManager
+    function _swapV4(
+        PoolKey memory key,
+        Currency currencyIn,
+        uint256 amountIn
+    )
+        internal
+        returns (Currency currencyOut, uint256 amountOut)
+    {
+        bool zeroForOne = key.currency0 == currencyIn;
+        BalanceDelta delta = poolManager.swap(
+            key,
+            SwapParams({
+                zeroForOne: zeroForOne,
+                amountSpecified: -amountIn.toInt256(),
+                sqrtPriceLimitX96: zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1
+            }),
+            ""
+        );
+        // v4 deltas are from the caller's side: negative = paid
+        (int128 paid, int128 got) = zeroForOne ? (delta.amount0(), delta.amount1()) : (delta.amount1(), delta.amount0());
+        if (uint256(int256(-paid)) != amountIn) revert PartialFill();
+        return (zeroForOne ? key.currency1 : key.currency0, uint256(int256(got)));
+    }
+
+    /// @dev Swaps `amountIn` of `currencyIn` through a v3 pool: takes the input out of the PoolManager (as a debt),
+    ///      swaps on v3, and settles the output back in (as a credit)
+    function _swapV3(
+        StoredHop memory hop,
+        Currency currencyIn,
+        uint256 amountIn
+    )
+        internal
+        returns (Currency currencyOut, uint256 amountOut)
+    {
+        bool wrapIn = currencyIn.isAddressZero();
+        address tokenIn = wrapIn ? WETH : Currency.unwrap(currencyIn);
+        bool zeroForOne = tokenIn == hop.v3Token0;
+        address tokenOut = zeroForOne ? hop.v3Token1 : hop.v3Token0;
+
+        // Input: PoolManager -> this hook
+        poolManager.take(currencyIn, address(this), amountIn);
+        if (wrapIn) IWETH9(WETH).deposit{ value: amountIn }();
+
+        // Swap, allowing only this pool to call back
+        _setExpectedPool(hop.v3Pool);
+        (int256 amount0, int256 amount1) = IUniswapV3Pool(hop.v3Pool)
+            .swap(
+                address(this),
+                zeroForOne,
+                amountIn.toInt256(),
+                zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1,
+                abi.encode(tokenIn)
+            );
+        _setExpectedPool(address(0));
+
+        // v3 amounts are from the pool's side: positive = paid into the pool
+        (int256 paid, int256 got) = zeroForOne ? (amount0, -amount1) : (amount1, -amount0);
+        if (uint256(paid) != amountIn) revert PartialFill();
+        amountOut = uint256(got);
+
+        // Output: this hook -> PoolManager
+        if (hop.unwrapOut) {
+            IWETH9(WETH).withdraw(amountOut);
+            currencyOut = NATIVE;
+            poolManager.settle{ value: amountOut }();
+        } else {
+            currencyOut = Currency.wrap(tokenOut);
+            poolManager.sync(currencyOut);
+            currencyOut.transfer(address(poolManager), amountOut);
+            poolManager.settle();
+        }
+    }
+
+    /*//////////////////////////////////////////////////////////////
+                         INTERNAL - TRANSIENT
+    //////////////////////////////////////////////////////////////*/
+
+    /// @dev Sets the v3 pool allowed to call `uniswapV3SwapCallback`
+    function _setExpectedPool(address pool) internal {
+        bytes32 slot = EXPECTED_V3_POOL_SLOT;
+        assembly ("memory-safe") {
+            tstore(slot, pool)
+        }
+    }
+
+    /// @dev The v3 pool allowed to call `uniswapV3SwapCallback`, or the zero address
+    function _expectedPool() internal view returns (address pool) {
+        bytes32 slot = EXPECTED_V3_POOL_SLOT;
+        assembly ("memory-safe") {
+            pool := tload(slot)
+        }
     }
 }

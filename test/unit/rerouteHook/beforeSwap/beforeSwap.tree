@@ -1,0 +1,17 @@
+beforeSwap.t.sol
+├── when no route is set
+│   └── it should swap like the same pool without the hook
+├── when a route is set for this block
+│   ├── when the route pays more than the pool
+│   │   ├── it should give the swapper the route output minus the setter's share
+│   │   ├── it should pay the setter's share to the beneficiary
+│   │   ├── it should leave the hook pool's price unchanged
+│   │   └── it should leave no tokens in the hook
+│   ├── when the route pays less than the pool
+│   │   └── it should swap through the pool
+│   ├── when the swap goes the other direction
+│   │   └── it should swap through the pool
+│   └── when the swap is exact output
+│       └── it should swap through the pool
+└── when the route was set in an earlier block
+    └── it should swap through the pool
