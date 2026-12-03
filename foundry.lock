@@ -1,0 +1,11 @@
+{
+  "lib/forge-std": {
+    "rev": "15b2df92a05d4d2f76a06653872fefb287e0e01c"
+  },
+  "lib/uniswap-hooks": {
+    "tag": {
+      "name": "v1.2.1",
+      "rev": "acbd604c409a827f7f98c9517236da860c4fca1a"
+    }
+  }
+}
