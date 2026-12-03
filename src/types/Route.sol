@@ -42,7 +42,14 @@ struct StoredHop {
     address b;
 }
 
-/// @dev A route for one pool and swap direction, valid for a single block
+/// @dev `Route.poolState`: the pool is unchanged since `setRoute` quoted it
+uint8 constant POOL_UNCHANGED = 1;
+
+/// @dev `Route.poolState`: the pool changed after `setRoute` quoted it, so the stored baseline no longer holds. Never
+///      reset to zero, so flipping between the two costs a non-zero to non-zero write.
+uint8 constant POOL_CHANGED = 2;
+
+/// @dev A pool's route: one target swap in one block, with this pool's output for that swap quoted up front
 struct Route {
     /// @dev The block the route was set in; it is ignored in any other block
     uint64 blockNumber;
@@ -50,6 +57,16 @@ struct Route {
     address beneficiary;
     /// @dev The number of hops used in `hops`
     uint8 hopCount;
+    /// @dev The target swap's direction
+    bool zeroForOne;
+    /// @dev `POOL_UNCHANGED` or `POOL_CHANGED`; shares the slot above, so one read answers whether a route is live
+    uint8 poolState;
+    /// @dev The target swap's exact input
+    uint128 amountIn;
+    /// @dev This pool's output for the target swap, quoted by `setRoute`
+    uint128 baselineOut;
+    /// @dev The target swap's price limit
+    uint160 sqrtPriceLimitX96;
     /// @dev The hops, in swap order; only the first `hopCount` are used
     StoredHop[MAX_ROUTE_HOPS] hops;
 }

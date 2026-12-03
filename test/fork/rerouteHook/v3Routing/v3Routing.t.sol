@@ -4,7 +4,7 @@ pragma solidity 0.8.26;
 // Interfaces
 import { IHooks } from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 import { IERC20 } from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-import { IRerouteHook } from "@interfaces/IRerouteHook.sol";
+import { IUniswapV3Hops } from "@interfaces/IUniswapV3Hops.sol";
 
 // Types
 import { PoolKey } from "@uniswap/v4-core/src/types/PoolKey.sol";
@@ -28,7 +28,7 @@ contract RerouteHook_v3Routing is RerouteHook_Fork_Test {
         uint256 baseline = quoteHookPool(true, amountIn);
         Hop[] memory hops = new Hop[](1);
         hops[0] = v3Hop(Constants.USDC, 500);
-        hook.setRoute(hookKey, true, hops, users.builder.account);
+        hook.setRoute(hookKey, hops, users.builder.account, targetSwap(true, amountIn));
 
         // Act
         vm.recordLogs();
@@ -46,8 +46,8 @@ contract RerouteHook_v3Routing is RerouteHook_Fork_Test {
         uint256 builderBefore = users.builder.account.balance;
         Hop[] memory hops = new Hop[](1);
         hops[0] = v3Hop(Constants.WETH, 500);
-        hook.setRoute(hookKey, false, hops, users.builder.account);
-        assertTrue(hook.getRoute(hookKey, false).hops[0].flags & HOP_UNWRAP_OUT != 0, "route should unwrap WETH to ETH");
+        hook.setRoute(hookKey, hops, users.builder.account, targetSwap(false, amountIn));
+        assertTrue(hook.getRoute(hookKey).hops[0].flags & HOP_UNWRAP_OUT != 0, "route should unwrap WETH to ETH");
 
         // Act
         vm.recordLogs();
@@ -66,7 +66,7 @@ contract RerouteHook_v3Routing is RerouteHook_Fork_Test {
         hops[0] =
             v4Hop(PoolKey(Currency.wrap(Constants.ETH), Currency.wrap(Constants.USDT), 3000, 60, IHooks(address(0))));
         hops[1] = v3Hop(Constants.USDC, 100);
-        hook.setRoute(hookKey, true, hops, users.builder.account);
+        hook.setRoute(hookKey, hops, users.builder.account, targetSwap(true, amountIn));
 
         // Act
         vm.recordLogs();
@@ -83,7 +83,7 @@ contract RerouteHook_v3Routing is RerouteHook_Fork_Test {
         hops[0] = v3Hop(Constants.USDC, 777);
 
         // Act & Assert
-        vm.expectRevert(IRerouteHook.V3PoolNotDeployed.selector);
-        hook.setRoute(hookKey, true, hops, users.builder.account);
+        vm.expectRevert(IUniswapV3Hops.V3PoolNotDeployed.selector);
+        hook.setRoute(hookKey, hops, users.builder.account, targetSwap(true, 1 ether));
     }
 }

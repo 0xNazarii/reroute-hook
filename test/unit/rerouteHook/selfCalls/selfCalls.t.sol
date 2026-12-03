@@ -2,7 +2,7 @@
 pragma solidity 0.8.26;
 
 // Interfaces
-import { IRerouteHook } from "@interfaces/IRerouteHook.sol";
+import { IPoolQuoter } from "@interfaces/IPoolQuoter.sol";
 
 // Types
 import { SwapParams } from "@uniswap/v4-core/src/types/PoolOperation.sol";
@@ -18,14 +18,14 @@ contract RerouteHook_selfCalls is RerouteHook_Test {
     function test_executeRoute_RevertsWhenNotSelf() public {
         // Act & Assert
         vm.prank(users.eve.account);
-        vm.expectRevert(IRerouteHook.NotSelf.selector);
+        vm.expectRevert(IPoolQuoter.NotSelf.selector);
         hook.executeRoute(hookKey, true, 1, 0);
     }
 
     function test_simulateThisPool_RevertsWhenNotSelf() public {
         // Act & Assert
         vm.prank(users.eve.account);
-        vm.expectRevert(IRerouteHook.NotSelf.selector);
+        vm.expectRevert(IPoolQuoter.NotSelf.selector);
         hook.simulateThisPool(hookKey, SwapParams({ zeroForOne: true, amountSpecified: -1, sqrtPriceLimitX96: 0 }));
     }
 }

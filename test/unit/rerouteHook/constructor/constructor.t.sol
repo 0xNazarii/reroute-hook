@@ -5,7 +5,7 @@ pragma solidity 0.8.26;
 import { RerouteHook } from "../../../../src/RerouteHook.sol";
 
 // Interfaces
-import { IRerouteHook } from "@interfaces/IRerouteHook.sol";
+import { ISurplusSplitter } from "@interfaces/ISurplusSplitter.sol";
 import { IUniswapV3Factory } from "@interfaces/util/IUniswapV3Factory.sol";
 
 // Test
@@ -44,6 +44,6 @@ contract RerouteHook_constructor is RerouteHook_Test {
 
         // Assert
         assertFalse(success, "deployment should fail");
-        assertEq(bytes4(reason), IRerouteHook.InvalidShare.selector, "should revert with InvalidShare");
+        assertEq(bytes4(reason), ISurplusSplitter.InvalidShare.selector, "should revert with InvalidShare");
     }
 }

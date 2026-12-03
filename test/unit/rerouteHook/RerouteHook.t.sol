@@ -11,7 +11,7 @@ import { IUniswapV3Factory } from "@interfaces/util/IUniswapV3Factory.sol";
 // Types
 import { PoolKey } from "@uniswap/v4-core/src/types/PoolKey.sol";
 import { BalanceDelta } from "@uniswap/v4-core/src/types/BalanceDelta.sol";
-import { ModifyLiquidityParams } from "@uniswap/v4-core/src/types/PoolOperation.sol";
+import { ModifyLiquidityParams, SwapParams } from "@uniswap/v4-core/src/types/PoolOperation.sol";
 import { Hop } from "@types/Route.sol";
 
 // Test
@@ -97,6 +97,20 @@ abstract contract RerouteHook_Test is Base_Test {
     function v4Hops(PoolKey memory key) internal pure returns (Hop[] memory hops) {
         hops = new Hop[](1);
         hops[0] = Hop({ v4Key: key, isV3: false, v3TokenOut: address(0), v3Fee: 0 });
+    }
+
+    /// @dev The exact-input swap `swap(key, zeroForOne, amountSpecified, "")` makes, as a route target
+    function target(bool zeroForOne, int256 amountSpecified) internal pure returns (SwapParams memory) {
+        return SwapParams({
+            zeroForOne: zeroForOne,
+            amountSpecified: amountSpecified,
+            sqrtPriceLimitX96: zeroForOne ? MIN_PRICE_LIMIT : MAX_PRICE_LIMIT
+        });
+    }
+
+    /// @dev Sets `key`'s route through `via` for the AMOUNT_IN token0 -> token1 swap
+    function setRouteVia(PoolKey memory key, PoolKey memory via) internal {
+        hook.setRoute(key, v4Hops(via), users.builder.account, target(true, AMOUNT_IN));
     }
 
     /// @dev What `key` would pay for AMOUNT_IN token0 right now, without changing state

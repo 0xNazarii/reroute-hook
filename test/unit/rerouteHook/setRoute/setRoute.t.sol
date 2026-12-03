@@ -3,10 +3,12 @@ pragma solidity 0.8.26;
 
 // Interfaces
 import { IRerouteHook } from "@interfaces/IRerouteHook.sol";
+import { IRouteErrors } from "@interfaces/IRouteErrors.sol";
+import { IUniswapV3Hops } from "@interfaces/IUniswapV3Hops.sol";
 
 // Types
 import { Currency } from "@uniswap/v4-core/src/types/Currency.sol";
-import { Hop, Route } from "@types/Route.sol";
+import { Hop, Route, POOL_UNCHANGED } from "@types/Route.sol";
 
 // Test
 import { RerouteHook_Test } from "../RerouteHook.t.sol";
@@ -18,8 +20,8 @@ contract RerouteHook_setRoute is RerouteHook_Test {
 
     function test_setRoute_RevertsWhenNoHops() public {
         // Act & Assert
-        vm.expectRevert(IRerouteHook.TooManyHops.selector);
-        hook.setRoute(hookKey, true, new Hop[](0), users.builder.account);
+        vm.expectRevert(IRouteErrors.TooManyHops.selector);
+        hook.setRoute(hookKey, new Hop[](0), users.builder.account, target(true, AMOUNT_IN));
     }
 
     function test_setRoute_RevertsWhenMoreThanMaxHops() public {
@@ -30,14 +32,24 @@ contract RerouteHook_setRoute is RerouteHook_Test {
         }
 
         // Act & Assert
-        vm.expectRevert(IRerouteHook.TooManyHops.selector);
-        hook.setRoute(hookKey, true, hops, users.builder.account);
+        vm.expectRevert(IRouteErrors.TooManyHops.selector);
+        hook.setRoute(hookKey, hops, users.builder.account, target(true, AMOUNT_IN));
     }
 
     function test_setRoute_RevertsWhenV4HopHasHook() public {
         // Act & Assert
-        vm.expectRevert(IRerouteHook.HookedPoolNotAllowed.selector);
-        hook.setRoute(hookKey, true, v4Hops(hookKey), users.builder.account);
+        vm.expectRevert(IRouteErrors.HookedPoolNotAllowed.selector);
+        hook.setRoute(hookKey, v4Hops(hookKey), users.builder.account, target(true, AMOUNT_IN));
+    }
+
+    function test_setRoute_RevertsWhenV3PoolNotDeployed() public {
+        // Arrange: no v3 factory is configured locally, so no v3 pool exists at the derived address
+        Hop[] memory hops = new Hop[](1);
+        hops[0] = Hop({ v4Key: deepKey, isV3: true, v3TokenOut: Currency.unwrap(currency1), v3Fee: 500 });
+
+        // Act & Assert
+        vm.expectRevert(IUniswapV3Hops.V3PoolNotDeployed.selector);
+        hook.setRoute(hookKey, hops, users.builder.account, target(true, AMOUNT_IN));
     }
 
     function test_setRoute_RevertsWhenRouteDoesNotConnect() public {
@@ -47,43 +59,46 @@ contract RerouteHook_setRoute is RerouteHook_Test {
         hops[1] = Hop({ v4Key: deepKey, isV3: false, v3TokenOut: address(0), v3Fee: 0 });
 
         // Act & Assert
-        vm.expectRevert(IRerouteHook.RouteDoesNotConnect.selector);
-        hook.setRoute(hookKey, true, hops, users.builder.account);
+        vm.expectRevert(IRouteErrors.RouteDoesNotConnect.selector);
+        hook.setRoute(hookKey, hops, users.builder.account, target(true, AMOUNT_IN));
     }
 
-    function test_setRoute_RevertsWhenV3PoolNotDeployed() public {
-        // Arrange: no v3 factory is configured locally, so no v3 pool exists at the derived address
-        Hop[] memory hops = new Hop[](1);
-        hops[0] = Hop({ v4Key: deepKey, isV3: true, v3TokenOut: Currency.unwrap(currency1), v3Fee: 500 });
-
+    function test_setRoute_RevertsWhenTargetIsExactOutput() public {
         // Act & Assert
-        vm.expectRevert(IRerouteHook.V3PoolNotDeployed.selector);
-        hook.setRoute(hookKey, true, hops, users.builder.account);
+        vm.expectRevert(IRerouteHook.InvalidTargetSwap.selector);
+        hook.setRoute(hookKey, v4Hops(deepKey), users.builder.account, target(true, 0.05e18));
     }
 
-    function test_setRoute_StoresRouteForCurrentBlock() public {
+    function test_setRoute_StoresRouteAndQuote() public {
+        // Arrange
+        uint256 expectedQuote = quote(twinKey);
+
         // Act
         vm.prank(users.alice.account);
-        hook.setRoute(hookKey, true, v4Hops(deepKey), users.builder.account);
+        setRouteVia(hookKey, deepKey);
 
         // Assert
-        Route memory route = hook.getRoute(hookKey, true);
+        Route memory route = hook.getRoute(hookKey);
         assertEq(route.blockNumber, block.number, "route should be for this block");
         assertEq(route.beneficiary, users.builder.account, "beneficiary should be stored");
         assertEq(route.hopCount, 1, "one hop should be stored");
         assertEq(route.hops[0].fee, deepKey.fee, "the deep pool should be stored");
-        assertEq(hook.getRoute(hookKey, false).blockNumber, 0, "the other direction should be untouched");
+        assertTrue(route.zeroForOne, "target direction should be stored");
+        assertEq(route.amountIn, uint256(-AMOUNT_IN), "target amount should be stored");
+        assertEq(route.sqrtPriceLimitX96, MIN_PRICE_LIMIT, "target price limit should be stored");
+        assertEq(route.baselineOut, expectedQuote, "the pool's quote for the target swap should be stored");
+        assertEq(route.poolState, POOL_UNCHANGED, "pool should be marked unchanged");
     }
 
     function test_setRoute_ReplacesPreviousRoute() public {
         // Arrange
-        hook.setRoute(hookKey, true, v4Hops(thinKey), users.eve.account);
+        hook.setRoute(hookKey, v4Hops(thinKey), users.eve.account, target(true, AMOUNT_IN));
 
         // Act
-        hook.setRoute(hookKey, true, v4Hops(deepKey), users.builder.account);
+        setRouteVia(hookKey, deepKey);
 
         // Assert
-        Route memory route = hook.getRoute(hookKey, true);
+        Route memory route = hook.getRoute(hookKey);
         assertEq(route.beneficiary, users.builder.account, "beneficiary should be replaced");
         assertEq(route.hopCount, 1, "only the new hop should count");
         assertEq(route.hops[0].fee, deepKey.fee, "the new pool should be stored");

@@ -47,8 +47,9 @@ abstract contract Base_Test is Deployers {
         return UserData({ name: name, account: payable(user), privateKey: key });
     }
 
-    /// @dev The address of a hook with only the beforeSwap and beforeSwapReturnDelta flags, made unique by `salt`
+    /// @dev The address of a hook with the beforeAddLiquidity, beforeRemoveLiquidity, beforeSwap and
+    ///      beforeSwapReturnDelta flags, made unique by `salt`
     function hookAddress(uint160 salt) internal pure returns (address) {
-        return address(uint160(1 << 7 | 1 << 3) ^ (salt << 144));
+        return address(uint160(1 << 11 | 1 << 9 | 1 << 7 | 1 << 3) ^ (salt << 144));
     }
 }

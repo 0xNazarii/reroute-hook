@@ -11,12 +11,12 @@ import { IPoolManager } from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import { IHooks } from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 import { IERC20 } from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import { IUniswapV3Factory } from "@interfaces/util/IUniswapV3Factory.sol";
-import { IRerouteHook } from "@interfaces/IRerouteHook.sol";
+import { ISurplusSplitter } from "@interfaces/ISurplusSplitter.sol";
 
 // Types
 import { PoolKey } from "@uniswap/v4-core/src/types/PoolKey.sol";
 import { Currency } from "@uniswap/v4-core/src/types/Currency.sol";
-import { ModifyLiquidityParams } from "@uniswap/v4-core/src/types/PoolOperation.sol";
+import { ModifyLiquidityParams, SwapParams } from "@uniswap/v4-core/src/types/PoolOperation.sol";
 import { Hop } from "@types/Route.sol";
 
 // Libraries
@@ -118,6 +118,15 @@ abstract contract RerouteHook_Fork_Test is Fork_Test {
         vm.revertToState(snapshot);
     }
 
+    /// @dev The swap `swapHookPool(zeroForOne, amountIn)` makes, as a route target
+    function targetSwap(bool zeroForOne, uint256 amountIn) internal pure returns (SwapParams memory) {
+        return SwapParams({
+            zeroForOne: zeroForOne,
+            amountSpecified: -int256(amountIn),
+            sqrtPriceLimitX96: zeroForOne ? MIN_PRICE_LIMIT : MAX_PRICE_LIMIT
+        });
+    }
+
     /// @dev A v3 hop to `tokenOut` through the `fee` tier pool
     function v3Hop(address tokenOut, uint24 fee) internal pure returns (Hop memory hop) {
         hop.isV3 = true;
@@ -160,7 +169,7 @@ abstract contract RerouteHook_Fork_Test is Fork_Test {
     {
         Vm.Log[] memory logs = vm.getRecordedLogs();
         for (uint256 i = 0; i < logs.length; i++) {
-            if (logs[i].emitter == address(hook) && logs[i].topics[0] == IRerouteHook.Rerouted.selector) {
+            if (logs[i].emitter == address(hook) && logs[i].topics[0] == ISurplusSplitter.Rerouted.selector) {
                 (, amountIn, baselineOut, routeOut, swapperOut, setterOut, lpOut) =
                     abi.decode(logs[i].data, (bool, uint256, uint256, uint256, uint256, uint256, uint256));
                 return (amountIn, baselineOut, routeOut, swapperOut, setterOut, lpOut);

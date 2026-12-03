@@ -7,6 +7,8 @@ setRoute.t.sol
 │   └── it should revert
 ├── when the hops do not lead from the swap's input to its output
 │   └── it should revert
+├── when the target swap is exact output
+│   └── it should revert
 └── when the route is valid
-    ├── it should store the route for the current block
+    ├── it should store the route, the target swap and the pool's quote for it, with the pool marked unchanged
     └── it should replace a previous route

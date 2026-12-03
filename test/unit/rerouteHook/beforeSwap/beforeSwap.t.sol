@@ -3,11 +3,13 @@ pragma solidity 0.8.26;
 
 // Interfaces
 import { IHooks } from "@uniswap/v4-core/src/interfaces/IHooks.sol";
+import { IPoolQuoter } from "@interfaces/IPoolQuoter.sol";
 
 // Types
 import { PoolKey } from "@uniswap/v4-core/src/types/PoolKey.sol";
 import { PoolIdLibrary } from "@uniswap/v4-core/src/types/PoolId.sol";
 import { ModifyLiquidityParams } from "@uniswap/v4-core/src/types/PoolOperation.sol";
+import { POOL_UNCHANGED, POOL_CHANGED } from "@types/Route.sol";
 
 // Libraries
 import { StateLibrary } from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
@@ -36,7 +38,7 @@ contract RerouteHook_beforeSwap is RerouteHook_Test {
         assertEq(got, expected, "swapper should get the pool's output");
     }
 
-    function test_beforeSwap_SplitsSurplusWhenRouteIsBetter() public {
+    function test_beforeSwap_ReroutesTargetSwapAndSplitsSurplus() public {
         // Arrange
         uint256 baseline = quote(twinKey);
         uint256 routeOut = quote(deepKey);
@@ -44,9 +46,10 @@ contract RerouteHook_beforeSwap is RerouteHook_Test {
         (uint160 priceBefore,,,) = manager.getSlot0(hookKey.toId());
         (, uint256 feeGrowth1Before) = manager.getFeeGrowthGlobals(hookKey.toId());
         uint128 liquidity = manager.getLiquidity(hookKey.toId());
-        hook.setRoute(hookKey, true, v4Hops(deepKey), users.builder.account);
+        setRouteVia(hookKey, deepKey);
 
-        // Act
+        // Act: the swap uses the quote stored by setRoute and never simulates the pool itself
+        vm.expectCall(address(hook), abi.encodeWithSelector(IPoolQuoter.simulateThisPool.selector), 0);
         uint256 got = out(swap(hookKey, true, AMOUNT_IN, ""));
 
         // Assert
@@ -63,6 +66,7 @@ contract RerouteHook_beforeSwap is RerouteHook_Test {
         );
         (uint160 priceAfter,,,) = manager.getSlot0(hookKey.toId());
         assertEq(priceAfter, priceBefore, "hook pool should not trade");
+        assertEq(hook.getRoute(hookKey).poolState, POOL_UNCHANGED, "an untraded pool stays unchanged");
         assertEq(currency0.balanceOf(address(hook)) + currency1.balanceOf(address(hook)), 0, "hook should keep nothing");
     }
 
@@ -77,7 +81,7 @@ contract RerouteHook_beforeSwap is RerouteHook_Test {
         uint256 baseline = out(swap(emptyKey, true, AMOUNT_IN, ""));
         vm.revertToState(snapshot);
         uint256 routeOut = quote(deepKey);
-        hook.setRoute(emptyKey, true, v4Hops(deepKey), users.builder.account);
+        setRouteVia(emptyKey, deepKey);
 
         // Act
         uint256 got = out(swap(emptyKey, true, AMOUNT_IN, ""));
@@ -92,7 +96,7 @@ contract RerouteHook_beforeSwap is RerouteHook_Test {
         // Arrange
         uint256 baseline = quote(twinKey);
         assertLt(quote(thinKey), baseline, "setup: thin pool should be worse");
-        hook.setRoute(hookKey, true, v4Hops(thinKey), users.builder.account);
+        setRouteVia(hookKey, thinKey);
 
         // Act
         uint256 got = out(swap(hookKey, true, AMOUNT_IN, ""));
@@ -100,41 +104,82 @@ contract RerouteHook_beforeSwap is RerouteHook_Test {
         // Assert
         assertEq(got, baseline, "swapper should get the pool's output");
         assertEq(currency1.balanceOf(users.builder.account), 0, "beneficiary should get nothing");
+        assertEq(hook.getRoute(hookKey).poolState, POOL_CHANGED, "the pool traded, so it is marked changed");
     }
 
-    function test_beforeSwap_SwapsThroughPoolInOtherDirection() public {
+    function test_beforeSwap_SwapsThroughPoolWhenAmountDiffers() public {
         // Arrange
-        hook.setRoute(hookKey, true, v4Hops(deepKey), users.builder.account);
+        setRouteVia(hookKey, deepKey);
         uint256 snapshot = vm.snapshotState();
-        int128 expected = swap(twinKey, false, AMOUNT_IN, "").amount0();
+        uint256 expected = out(swap(twinKey, true, AMOUNT_IN / 2, ""));
         vm.revertToState(snapshot);
 
         // Act
-        int128 got = swap(hookKey, false, AMOUNT_IN, "").amount0();
+        uint256 got = out(swap(hookKey, true, AMOUNT_IN / 2, ""));
 
         // Assert
-        assertEq(got, expected, "swapper should get the pool's output");
+        assertEq(got, expected, "a non-target swap should get the pool's output");
+        assertEq(hook.getRoute(hookKey).poolState, POOL_CHANGED, "the pool traded, so it is marked changed");
     }
 
-    function test_beforeSwap_SwapsThroughPoolWhenExactOutput() public {
+    function test_beforeSwap_OtherSwapEndsTheRoute() public {
+        // Arrange: another swap trades the pool after setRoute quoted it
+        setRouteVia(hookKey, deepKey);
+        swap(hookKey, false, AMOUNT_IN / 10, "");
+
+        // Act
+        swap(hookKey, true, AMOUNT_IN, "");
+
+        // Assert
+        assertEq(currency1.balanceOf(users.builder.account), 0, "the target swap should go through the pool");
+    }
+
+    function test_beforeSwap_ExactOutputSwapEndsTheRoute() public {
         // Arrange
-        hook.setRoute(hookKey, true, v4Hops(deepKey), users.builder.account);
+        setRouteVia(hookKey, deepKey);
         uint256 snapshot = vm.snapshotState();
-        int128 expected = swap(twinKey, true, 0.05e18, "").amount0();
+        int128 expected = swap(twinKey, true, 0.01e18, "").amount0();
         vm.revertToState(snapshot);
 
         // Act
-        int128 got = swap(hookKey, true, 0.05e18, "").amount0();
+        int128 got = swap(hookKey, true, 0.01e18, "").amount0();
+        swap(hookKey, true, AMOUNT_IN, "");
 
         // Assert
-        assertEq(got, expected, "swapper should pay the pool's input");
-        assertEq(currency1.balanceOf(users.builder.account), 0, "beneficiary should get nothing");
+        assertEq(got, expected, "the exact-output swap should pay the pool's input");
+        assertEq(currency1.balanceOf(users.builder.account), 0, "the target swap should then go through the pool");
+    }
+
+    function test_beforeSwap_AddingLiquidityEndsTheRoute() public {
+        // Arrange
+        setRouteVia(hookKey, deepKey);
+
+        // Act
+        addLiquidity(hookKey, 0.1e18);
+        swap(hookKey, true, AMOUNT_IN, "");
+
+        // Assert
+        assertEq(hook.getRoute(hookKey).poolState, POOL_CHANGED, "adding liquidity should mark the pool changed");
+        assertEq(currency1.balanceOf(users.builder.account), 0, "the target swap should go through the pool");
+    }
+
+    function test_beforeSwap_RemovingLiquidityEndsTheRoute() public {
+        // Arrange
+        setRouteVia(hookKey, deepKey);
+
+        // Act
+        addLiquidity(hookKey, -0.1e18);
+        swap(hookKey, true, AMOUNT_IN, "");
+
+        // Assert
+        assertEq(hook.getRoute(hookKey).poolState, POOL_CHANGED, "removing liquidity should mark the pool changed");
+        assertEq(currency1.balanceOf(users.builder.account), 0, "the target swap should go through the pool");
     }
 
     function test_beforeSwap_IgnoresRouteFromEarlierBlock() public {
         // Arrange
         uint256 baseline = quote(twinKey);
-        hook.setRoute(hookKey, true, v4Hops(deepKey), users.builder.account);
+        setRouteVia(hookKey, deepKey);
         vm.roll(block.number + 1);
 
         // Act
@@ -142,5 +187,6 @@ contract RerouteHook_beforeSwap is RerouteHook_Test {
 
         // Assert
         assertEq(got, baseline, "swapper should get the pool's output");
+        assertEq(hook.getRoute(hookKey).poolState, POOL_UNCHANGED, "a stale route is left untouched");
     }
 }

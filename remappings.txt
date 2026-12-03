@@ -1,10 +1,12 @@
+@base/=src/base/
 @forge-std/=lib/forge-std/src/
 @interfaces/=src/interfaces/
-@types/=src/types/
-@test/=test/
+@libraries/=src/libraries/
 @mocks/=test/mocks/
-@openzeppelin/uniswap-hooks/=lib/uniswap-hooks/src/
 @openzeppelin/contracts/=lib/uniswap-hooks/lib/openzeppelin-contracts/contracts/
+@openzeppelin/uniswap-hooks/=lib/uniswap-hooks/src/
+@test/=test/
+@types/=src/types/
 @uniswap/v4-core/=lib/uniswap-hooks/lib/v4-core/
 @uniswap/v4-periphery/=lib/uniswap-hooks/lib/v4-periphery/
 forge-std/=lib/forge-std/src/

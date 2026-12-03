@@ -2,19 +2,18 @@ beforeSwap.t.sol
 ├── when no route is set
 │   └── it should swap like the same pool without the hook
 ├── when a route is set for this block
-│   ├── when the route pays more than the pool
-│   │   ├── it should give the swapper the route output minus the setter and LP shares
-│   │   ├── it should pay the setter's share to the beneficiary
-│   │   ├── it should donate the LP share to the pool's in-range LPs
-│   │   ├── it should leave the hook pool's price unchanged
-│   │   └── it should leave no tokens in the hook
-│   ├── when the route pays more but the pool has no liquidity in range
-│   │   └── it should give the LP share to the swapper
-│   ├── when the route pays less than the pool
-│   │   └── it should swap through the pool
-│   ├── when the swap goes the other direction
-│   │   └── it should swap through the pool
-│   └── when the swap is exact output
-│       └── it should swap through the pool
+│   ├── when the swap is the target and the pool is unchanged
+│   │   ├── when the route pays more than the stored quote
+│   │   │   ├── it should not simulate the pool again
+│   │   │   ├── it should give the swapper the route output minus the setter and LP shares
+│   │   │   ├── it should pay the setter's share to the beneficiary
+│   │   │   ├── it should donate the LP share to the pool's in-range LPs, or give it to the swapper if none
+│   │   │   └── it should leave the hook pool untraded and still unchanged
+│   │   └── when the route pays less
+│   │       └── it should swap through the pool and mark it changed
+│   ├── when the swap is not the target (other amount, other direction, exact output)
+│   │   └── it should swap through the pool and mark it changed, so the target goes through the pool too
+│   └── when liquidity is added or removed after setRoute
+│       └── it should mark the pool changed, so the target goes through the pool
 └── when the route was set in an earlier block
     └── it should swap through the pool
