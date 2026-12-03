@@ -3,6 +3,7 @@
   "description": "Uniswap v4 hook that lets block builders reroute swaps to better v3/v4 routes",
   "version": "0.1.0",
   "devDependencies": {
+    "lcov-badge2": "1.1.4",
     "prettier": "3.6.2",
     "prettier-plugin-solidity": "2.1.0",
     "solhint": "3.6.2"
@@ -27,6 +28,7 @@
     "prettier:write": "prettier --write \"**/*.{json,md,yml}\" --ignore-path \".prettierignore\"",
     "test": "forge test",
     "test:fork": "forge test --match-path \"test/fork/**\" -vv",
-    "test:coverage": "forge coverage"
+    "test:coverage": "forge coverage",
+    "test:coverage:report": "sh coverage.sh && bun run lcov-badge2 forge-pruned-lcov.info -l forge-coverage -o assets/coverage-badge.svg"
   }
 }

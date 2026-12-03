@@ -1,4 +1,4 @@
-# Builder Reroute Hook
+# Builder Reroute Hook [![Github Actions][gha-badge]][gha] ![Coverage][coverage-badge] [![Foundry][foundry-badge]][foundry] [![License: MIT][license-badge]][license]
 
 A Uniswap v4 hook that lets whoever builds the block point swaps on a pool at a better Uniswap v3 or v4 route for that
 block. The swapper is never worse off than trading the pool directly; any extra output is split between the swapper, the
@@ -138,6 +138,9 @@ bun run test       # unit tests; fork tests are skipped unless ETH_RPC_URL is se
 bun run lint       # forge fmt, solhint, prettier
 ```
 
+Regenerate the coverage badge (`assets/coverage-badge.svg`) with `bun run test:coverage:report`; it needs `lcov` and
+includes the v3 fork tests when `ETH_RPC_URL` is set.
+
 The fork tests need a mainnet archive RPC (about 6 minutes):
 
 ```bash
@@ -145,3 +148,11 @@ ETH_RPC_URL=<archive rpc> bun run test:fork
 ```
 
 Dependencies: OpenZeppelin `uniswap-hooks` v1.2.1 (brings v4-core and v4-periphery), forge-std.
+
+[coverage-badge]: assets/coverage-badge.svg
+[foundry]: https://getfoundry.sh/
+[foundry-badge]: https://img.shields.io/badge/Built%20with-Foundry-FFDB1C.svg
+[license]: https://opensource.org/licenses/MIT
+[license-badge]: https://img.shields.io/badge/License-MIT-blue.svg
+[gha]: https://github.com/0xNazarii/builder-reroute-hook/actions/
+[gha-badge]: https://github.com/0xNazarii/builder-reroute-hook/actions/workflows/ci.yml/badge.svg
