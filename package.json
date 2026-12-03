@@ -1,5 +1,5 @@
 {
-  "name": "builder-reroute-hook",
+  "name": "reroute-hook",
   "description": "Uniswap v4 hook that lets block builders reroute swaps to better v3/v4 routes",
   "version": "0.1.0",
   "devDependencies": {
