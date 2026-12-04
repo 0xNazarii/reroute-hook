@@ -67,6 +67,8 @@ struct Route {
     uint128 baselineOut;
     /// @dev The target swap's price limit
     uint160 sqrtPriceLimitX96;
+    /// @dev Most gas the route (hops and payouts) may use; shares the slot above
+    uint32 gasLimit;
     /// @dev The hops, in swap order; only the first `hopCount` are used
     StoredHop[MAX_ROUTE_HOPS] hops;
 }

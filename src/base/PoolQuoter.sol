@@ -8,6 +8,9 @@ import { BaseHook } from "@openzeppelin/uniswap-hooks/base/BaseHook.sol";
 import { IUnlockCallback } from "@uniswap/v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import { IPoolQuoter } from "@interfaces/IPoolQuoter.sol";
 
+// Libraries
+import { LowLevelCall } from "@openzeppelin/contracts/utils/LowLevelCall.sol";
+
 // Types
 import { PoolKey } from "@uniswap/v4-core/src/types/PoolKey.sol";
 import { BalanceDelta } from "@uniswap/v4-core/src/types/BalanceDelta.sol";
@@ -26,39 +29,54 @@ abstract contract PoolQuoter is BaseHook, IUnlockCallback, IPoolQuoter {
     function simulateThisPool(PoolKey calldata _key, SwapParams calldata _params) external {
         if (msg.sender != address(this)) revert NotSelf();
         BalanceDelta delta = poolManager.swap(_key, _params, "");
-        int128 out = _params.zeroForOne ? delta.amount1() : delta.amount0();
-        revert BaselineQuote(uint256(int256(out)));
+        // v4 deltas are from the caller's side: negative = paid
+        (int128 paid, int128 got) =
+            _params.zeroForOne ? (delta.amount0(), delta.amount1()) : (delta.amount1(), delta.amount0());
+        revert BaselineQuote(uint256(int256(-paid)), uint256(int256(got)));
     }
 
     /// @notice Quotes the pool inside the unlock opened by `_quote`
     function unlockCallback(bytes calldata _data) external onlyPoolManager returns (bytes memory) {
         (PoolKey memory key, SwapParams memory params) = abi.decode(_data, (PoolKey, SwapParams));
-        return abi.encode(_quoteThisPool(key, params));
+        (uint256 amountIn, uint256 amountOut) = _quoteThisPool(key, params);
+        return abi.encode(amountIn, amountOut);
     }
 
     /*//////////////////////////////////////////////////////////////
                                 INTERNAL
     //////////////////////////////////////////////////////////////*/
 
-    /// @dev Quotes the pool from outside the PoolManager, opening an unlock to do it
-    function _quote(PoolKey memory key, SwapParams memory params) internal returns (uint256) {
-        return abi.decode(poolManager.unlock(abi.encode(key, params)), (uint256));
+    /// @dev Quotes the pool from outside the PoolManager, opening an unlock to do it. Returns the input the pool would
+    ///      take (less than asked when it stops early at the price limit or runs out of liquidity) and its output.
+    function _quote(
+        PoolKey memory key,
+        SwapParams memory params
+    )
+        internal
+        returns (uint256 amountIn, uint256 amountOut)
+    {
+        return abi.decode(poolManager.unlock(abi.encode(key, params)), (uint256, uint256));
     }
 
     /// @dev Quotes the pool from inside an unlocked PoolManager
-    function _quoteThisPool(PoolKey memory key, SwapParams memory params) internal returns (uint256 out) {
-        try this.simulateThisPool(key, params) {
-            // Unreachable: simulateThisPool always reverts
-            revert SimulationDidNotRevert();
-        } catch (bytes memory reason) {
+    function _quoteThisPool(
+        PoolKey memory key,
+        SwapParams memory params
+    )
+        internal
+        returns (uint256 amountIn, uint256 amountOut)
+    {
+        // simulateThisPool always reverts; were it ever to return, the quote would stay zero and setRoute would reject
+        // the target as not filling in full
+        // solhint-disable-next-line no-empty-blocks
+        try this.simulateThisPool(key, params) { }
+        catch (bytes memory reason) {
             // Bubble up anything that is not the quote
-            if (reason.length != 36 || bytes4(reason) != BaselineQuote.selector) {
-                assembly ("memory-safe") {
-                    revert(add(reason, 32), mload(reason))
-                }
-            }
+            if (reason.length != 68 || bytes4(reason) != BaselineQuote.selector) LowLevelCall.bubbleRevert(reason);
+            // Read the two words after the selector directly: ~3k gas cheaper than copying and abi-decoding them
             assembly ("memory-safe") {
-                out := mload(add(reason, 36))
+                amountIn := mload(add(reason, 36))
+                amountOut := mload(add(reason, 68))
             }
         }
     }

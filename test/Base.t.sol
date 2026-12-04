@@ -20,6 +20,15 @@ abstract contract Base_Test is Deployers {
     /// @dev LP share used across tests: 20% of the surplus
     uint256 internal constant LP_SHARE_BPS = 2000;
 
+    /// @dev Largest route gas budget the hook accepts in tests
+    uint256 internal constant MAX_ROUTE_GAS = 2_000_000;
+
+    /// @dev Gas the hook keeps back for the pool fallback in tests
+    uint256 internal constant FALLBACK_GAS = 300_000;
+
+    /// @dev Gas budget the tests give a route: room for up to three hops, v3 ones included
+    uint32 internal constant ROUTE_GAS = 1_500_000;
+
     /*//////////////////////////////////////////////////////////////
                                VARIABLES
     //////////////////////////////////////////////////////////////*/

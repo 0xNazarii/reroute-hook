@@ -165,16 +165,17 @@ abstract contract UniswapV3Hops is BaseHook, IUniswapV3SwapCallback, IUniswapV3H
         if (uint256(paid) != amountIn) revert PartialFill();
         amountOut = uint256(got);
 
-        // Output: this hook -> PoolManager
+        // Output: this hook -> PoolManager. Carry on with what the PoolManager credited, which is less than what was
+        // sent for a token that takes a fee on transfer
         if (hop.unwrapsOut()) {
             IWETH9(WETH).withdraw(amountOut);
             currencyOut = NATIVE;
-            poolManager.settle{ value: amountOut }();
+            amountOut = poolManager.settle{ value: amountOut }();
         } else {
             currencyOut = Currency.wrap(hop.b);
             poolManager.sync(currencyOut);
             currencyOut.transfer(address(poolManager), amountOut);
-            poolManager.settle();
+            amountOut = poolManager.settle();
         }
     }
 

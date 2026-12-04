@@ -38,6 +38,16 @@ interface IRerouteHook is IPoolQuoter, IUniswapV3Hops, ISurplusSplitter {
     /// @notice Emitted when `setRoute` is given an exact-output target swap
     error InvalidTargetSwap();
 
+    /// @notice Emitted when `setRoute` is called for a pool that does not use this hook
+    error NotThisHooksPool();
+
+    /// @notice Emitted when a route's gas budget is above the maximum set at deployment
+    error RouteGasTooHigh(uint256 gasLimit, uint256 maxRouteGas);
+
+    /// @notice Emitted when the pool would not take the target swap's whole input (it stops at the price limit or runs
+    ///         out of liquidity); a reroute always spends the whole input, so it could leave the swapper worse off
+    error TargetWouldPartiallyFill(uint256 amountIn, uint256 poolAmountIn);
+
     /*//////////////////////////////////////////////////////////////
                                  ROUTE
     //////////////////////////////////////////////////////////////*/
@@ -51,11 +61,15 @@ interface IRerouteHook is IPoolQuoter, IUniswapV3Hops, ISurplusSplitter {
     /// @param _hops The hops, in swap order, each a hookless v4 pool or a v3 hop
     /// @param _beneficiary Receives the setter's share of the surplus
     /// @param _target The exact-input swap the route is for
+    /// @param _gasLimit Most gas the route (hops and payouts) may use, at most `MAX_ROUTE_GAS`. The route is tried only
+    ///        when the swap has this much gas plus `FALLBACK_GAS` left, so a route that fails costs the swap at most
+    ///        this and the swap can still go through the pool.
     function setRoute(
         PoolKey calldata _key,
         Hop[] calldata _hops,
         address _beneficiary,
-        SwapParams calldata _target
+        SwapParams calldata _target,
+        uint32 _gasLimit
     )
         external;
 
@@ -63,22 +77,24 @@ interface IRerouteHook is IPoolQuoter, IUniswapV3Hops, ISurplusSplitter {
                                SELF-CALLS
     //////////////////////////////////////////////////////////////*/
 
-    /// @notice Run the stored route for `_amountIn`, reverting unless every hop fills in full and the output beats
-    ///         `_minOutExclusive`
+    /// @notice Run the stored route for `_amountIn` and pay the setter and LP shares of the surplus, reverting unless
+    ///         every hop fills in full, the output beats `_baselineOut`, and the payouts go through
     /// @dev Only callable by the hook itself, from inside an unlocked PoolManager
     /// @param _key The pool being swapped
     /// @param _zeroForOne The swap direction
     /// @param _amountIn The exact input of the swap
-    /// @param _minOutExclusive The pool's output the route has to beat
-    /// @return amountOut The route's output
+    /// @param _baselineOut The pool's output the route has to beat
+    /// @param _beneficiary Receives the setter's share
+    /// @return swapperOut What the swapper gets: the route's output minus the setter and LP shares
     function executeRoute(
         PoolKey calldata _key,
         bool _zeroForOne,
         uint256 _amountIn,
-        uint256 _minOutExclusive
+        uint256 _baselineOut,
+        address _beneficiary
     )
         external
-        returns (uint256 amountOut);
+        returns (uint256 swapperOut);
 
     /*//////////////////////////////////////////////////////////////
                                 GETTERS
@@ -90,4 +106,10 @@ interface IRerouteHook is IPoolQuoter, IUniswapV3Hops, ISurplusSplitter {
 
     /// @notice The maximum number of hops in a route
     function MAX_HOPS() external view returns (uint256);
+
+    /// @notice The largest gas budget a route may have
+    function MAX_ROUTE_GAS() external view returns (uint256);
+
+    /// @notice Gas kept back so a swap whose route fails can still go through the pool
+    function FALLBACK_GAS() external view returns (uint256);
 }

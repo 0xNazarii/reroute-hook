@@ -5,5 +5,12 @@ v3Routing.t.sol
 │   └── it should unwrap the WETH, beat the pool and split the surplus between swapper, setter and LPs
 ├── when the route is a v4 pool then a v3 pool
 │   └── it should beat the pool and split the surplus between swapper, setter and LPs
-└── when no v3 pool is deployed for the hop's tokens and fee
-    └── it should revert
+├── when no v3 pool is deployed for the hop's tokens and fee
+│   └── it should revert
+├── when a v3 hop outputs WETH
+│   ├── when the next hop is a v3 hop or a v4 pool holding WETH
+│   │   └── it should keep the WETH wrapped
+│   └── when the next hop is a v4 pool holding native ETH
+│       └── it should unwrap the WETH, and the swap should settle with nothing left in the hook
+└── when a v3 hop cannot take its whole input
+    └── it should swap through the pool and mark it changed

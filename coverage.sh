@@ -3,7 +3,7 @@
 # replays are left out because they take ~10 minutes and do not exercise extra hook code.
 set -e
 
-forge coverage --ir-minimum --report lcov --no-match-path "test/fork/mainnetCases/*"
+forge coverage --report lcov --no-match-path "test/fork/mainnetCases/*"
 
 EXCLUDE="*test* *lib/* *node_modules* *script*"
 lcov \

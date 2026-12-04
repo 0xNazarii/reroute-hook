@@ -1,14 +1,20 @@
 setRoute.t.sol
+├── when the pool does not use this hook
+│   └── it should revert
+├── when the gas budget is above the maximum
+│   └── it should revert
 ├── when the route has no hops or more than three
 │   └── it should revert
 ├── when a v4 hop has a hook
 │   └── it should revert
 ├── when a v3 hop's pool is not deployed at its factory address
 │   └── it should revert
-├── when the hops do not lead from the swap's input to its output
+├── when the hops do not connect the swap's input to its output
 │   └── it should revert
+├── when the pool cannot be quoted for the target (its price limit is already past the price)
+│   └── it should revert with the pool's error
 ├── when the target swap is exact output
 │   └── it should revert
 └── when the route is valid
-    ├── it should store the route, the target swap and the pool's quote for it, with the pool marked unchanged
+    ├── it should store the route, the target swap, the gas budget and the pool's quote, with the pool marked unchanged
     └── it should replace a previous route

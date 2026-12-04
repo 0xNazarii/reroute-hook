@@ -11,15 +11,18 @@ import { ISurplusSplitter } from "@interfaces/ISurplusSplitter.sol";
 // Types
 import { PoolKey } from "@uniswap/v4-core/src/types/PoolKey.sol";
 import { PoolIdLibrary } from "@uniswap/v4-core/src/types/PoolId.sol";
+import { Currency, CurrencyLibrary } from "@uniswap/v4-core/src/types/Currency.sol";
 
 // Libraries
 import { StateLibrary } from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 
 /// @title Surplus Splitter
-/// @notice Splits what a rerouted swap gets above the pool's quote: the setter's share to the route's beneficiary, the
-///         LP share donated to the pool's in-range LPs, the rest to the swapper
+/// @notice Splits what a rerouted swap gets above the pool's quote: the setter's share to the route's beneficiary (as
+///         PoolManager ERC-6909 claims on the output currency), the LP share donated to the pool's in-range LPs, the
+/// rest to the swapper
 abstract contract SurplusSplitter is BaseHook, ISurplusSplitter {
     using PoolIdLibrary for PoolKey;
+    using CurrencyLibrary for Currency;
     using StateLibrary for IPoolManager;
 
     /*//////////////////////////////////////////////////////////////
@@ -69,7 +72,11 @@ abstract contract SurplusSplitter is BaseHook, ISurplusSplitter {
     {
         (uint256 setterOut, uint256 lpOut) = _shares(key, routeOut - baselineOut);
         swapperOut = routeOut - setterOut - lpOut;
-        if (setterOut > 0) poolManager.take(zeroForOne ? key.currency1 : key.currency0, beneficiary, setterOut);
+        // The setter's share is credited as PoolManager ERC-6909 claims: cheaper than a token transfer, and it cannot
+        // fail because of the recipient
+        if (setterOut > 0) {
+            poolManager.mint(beneficiary, (zeroForOne ? key.currency1 : key.currency0).toId(), setterOut);
+        }
         if (lpOut > 0) {
             if (zeroForOne) poolManager.donate(key, 0, lpOut, "");
             else poolManager.donate(key, lpOut, 0, "");

@@ -73,7 +73,13 @@ abstract contract RerouteHook_Fork_Test is Fork_Test {
         deployCodeTo(
             "RerouteHook.sol:RerouteHook",
             abi.encode(
-                manager, SETTER_SHARE_BPS, LP_SHARE_BPS, IUniswapV3Factory(Constants.UNISWAP_V3_FACTORY), Constants.WETH
+                manager,
+                SETTER_SHARE_BPS,
+                LP_SHARE_BPS,
+                IUniswapV3Factory(Constants.UNISWAP_V3_FACTORY),
+                Constants.WETH,
+                MAX_ROUTE_GAS,
+                FALLBACK_GAS
             ),
             flags
         );
@@ -88,11 +94,12 @@ abstract contract RerouteHook_Fork_Test is Fork_Test {
         vm.deal(address(this), 10_000 ether);
         IERC20(Constants.USDC).approve(address(swapRouter), type(uint256).max);
         IERC20(Constants.USDC).approve(address(modifyLiquidityRouter), type(uint256).max);
-        // Thin liquidity around the price
+        // Liquidity around the price: deep enough (~70 ETH) that the test swaps fill in full, so the routes can be set,
+        // yet much thinner and pricier (0.3%) than the mainnet v3 pools the routes use
         int24 tick = TickMath.getTickAtSqrtPrice(sqrtPrice) / 60 * 60;
         modifyLiquidityRouter.modifyLiquidity{ value: 100 ether }(
             hookKey,
-            ModifyLiquidityParams({ tickLower: tick - 600, tickUpper: tick + 600, liquidityDelta: 1e15, salt: 0 }),
+            ModifyLiquidityParams({ tickLower: tick - 600, tickUpper: tick + 600, liquidityDelta: 1e17, salt: 0 }),
             ""
         );
         // Label the contracts
@@ -148,7 +155,7 @@ abstract contract RerouteHook_Fork_Test is Fork_Test {
         assertEq(baselineOut, baseline, "baseline should match the pool's quote");
         assertEq(loggedSwapperOut, swapperOut, "logged swapper output should match what the swapper got");
         assertGt(swapperOut, baseline, "swapper should beat the pool");
-        assertEq(setterPaid, setterOut, "beneficiary should receive the setter share");
+        assertEq(setterPaid, setterOut, "beneficiary should hold the setter share as claims");
         uint256 surplus = routeOut - baselineOut;
         assertEq(setterOut, surplus * SETTER_SHARE_BPS / 10_000, "setter share should be its cut of the surplus");
         assertEq(lpOut, surplus * LP_SHARE_BPS / 10_000, "LP share should be its cut of the surplus");

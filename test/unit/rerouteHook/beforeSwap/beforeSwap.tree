@@ -6,12 +6,14 @@ beforeSwap.t.sol
 │   │   ├── when the route pays more than the stored quote
 │   │   │   ├── it should not simulate the pool again
 │   │   │   ├── it should give the swapper the route output minus the setter and LP shares
-│   │   │   ├── it should pay the setter's share to the beneficiary
+│   │   │   ├── it should credit the setter's share to the beneficiary as PoolManager claims, even if it rejects ETH
 │   │   │   ├── it should donate the LP share to the pool's in-range LPs, or give it to the swapper if none
 │   │   │   └── it should leave the hook pool untraded and still unchanged
-│   │   └── when the route pays less
+│   │   ├── when the swap's gas cannot cover the route's budget plus the fallback reserve
+│   │   │   └── it should skip the route and swap through the pool
+│   │   └── when the route pays less, runs out of its gas budget, or one of its hops cannot take its whole input
 │   │       └── it should swap through the pool and mark it changed
-│   ├── when the swap is not the target (other amount, other direction, exact output)
+│   ├── when the swap is not the target (other amount or direction, exact output, input beyond uint128)
 │   │   └── it should swap through the pool and mark it changed, so the target goes through the pool too
 │   └── when liquidity is added or removed after setRoute
 │       └── it should mark the pool changed, so the target goes through the pool

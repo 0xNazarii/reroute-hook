@@ -11,7 +11,9 @@ interface ISurplusSplitter {
     //////////////////////////////////////////////////////////////*/
 
     /// @notice Emitted when a swap is executed through the route instead of the pool
-    /// @dev The setter's share went to the route's beneficiary; the LP share was donated to the pool's in-range LPs
+    /// @dev The setter's share was credited to the route's beneficiary as PoolManager ERC-6909 claims on the output
+    ///      currency (id = the currency's address), redeemable through the PoolManager; the LP share was donated to the
+    ///      pool's in-range LPs
     event Rerouted(
         PoolId indexed poolId,
         bool zeroForOne,

@@ -310,7 +310,8 @@ contract MainnetCases is Base_Test {
                     zeroForOne: zeroForOne,
                     amountSpecified: -int256(c.legs[i].amountIn),
                     sqrtPriceLimitX96: zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1
-                })
+                }),
+                ROUTE_GAS
             );
             gasUsed += gasBefore - gasleft();
         }
@@ -327,7 +328,13 @@ contract MainnetCases is Base_Test {
         deployCodeTo(
             "RerouteHook.sol:RerouteHook",
             abi.encode(
-                manager, SETTER_SHARE_BPS, LP_SHARE_BPS, IUniswapV3Factory(Constants.UNISWAP_V3_FACTORY), Constants.WETH
+                manager,
+                SETTER_SHARE_BPS,
+                LP_SHARE_BPS,
+                IUniswapV3Factory(Constants.UNISWAP_V3_FACTORY),
+                Constants.WETH,
+                MAX_ROUTE_GAS,
+                FALLBACK_GAS
             ),
             flags
         );

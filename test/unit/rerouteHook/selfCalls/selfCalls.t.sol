@@ -19,7 +19,7 @@ contract RerouteHook_selfCalls is RerouteHook_Test {
         // Act & Assert
         vm.prank(users.eve.account);
         vm.expectRevert(IPoolQuoter.NotSelf.selector);
-        hook.executeRoute(hookKey, true, 1, 0);
+        hook.executeRoute(hookKey, true, 1, 0, users.builder.account);
     }
 
     function test_simulateThisPool_RevertsWhenNotSelf() public {

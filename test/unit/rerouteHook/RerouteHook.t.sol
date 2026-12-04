@@ -24,8 +24,8 @@ abstract contract RerouteHook_Test is Base_Test {
                                CONSTANTS
     //////////////////////////////////////////////////////////////*/
 
-    /// @dev Exact input used by the swaps under test
-    int256 internal constant AMOUNT_IN = -0.1e18;
+    /// @dev Exact input used by the swaps under test; small enough for every pool to fill it in full
+    int256 internal constant AMOUNT_IN = -0.01e18;
 
     /*//////////////////////////////////////////////////////////////
                                VARIABLES
@@ -60,7 +60,15 @@ abstract contract RerouteHook_Test is Base_Test {
         address flags = hookAddress(0x4444);
         deployCodeTo(
             "RerouteHook.sol:RerouteHook",
-            abi.encode(manager, SETTER_SHARE_BPS, LP_SHARE_BPS, IUniswapV3Factory(address(0)), address(0)),
+            abi.encode(
+                manager,
+                SETTER_SHARE_BPS,
+                LP_SHARE_BPS,
+                IUniswapV3Factory(address(0)),
+                address(0),
+                MAX_ROUTE_GAS,
+                FALLBACK_GAS
+            ),
             flags
         );
         hook = RerouteHook(payable(flags));
@@ -110,7 +118,7 @@ abstract contract RerouteHook_Test is Base_Test {
 
     /// @dev Sets `key`'s route through `via` for the AMOUNT_IN token0 -> token1 swap
     function setRouteVia(PoolKey memory key, PoolKey memory via) internal {
-        hook.setRoute(key, v4Hops(via), users.builder.account, target(true, AMOUNT_IN));
+        hook.setRoute(key, v4Hops(via), users.builder.account, target(true, AMOUNT_IN), ROUTE_GAS);
     }
 
     /// @dev What `key` would pay for AMOUNT_IN token0 right now, without changing state

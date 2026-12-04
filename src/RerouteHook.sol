@@ -54,6 +54,16 @@ contract RerouteHook is BaseHook, PoolQuoter, UniswapV3Hops, SurplusSplitter, IR
     uint256 public constant override MAX_HOPS = MAX_ROUTE_HOPS;
 
     /*//////////////////////////////////////////////////////////////
+                               IMMUTABLES
+    //////////////////////////////////////////////////////////////*/
+
+    /// @inheritdoc IRerouteHook
+    uint256 public immutable override MAX_ROUTE_GAS;
+
+    /// @inheritdoc IRerouteHook
+    uint256 public immutable override FALLBACK_GAS;
+
+    /*//////////////////////////////////////////////////////////////
                                  STATE
     //////////////////////////////////////////////////////////////*/
 
@@ -69,12 +79,17 @@ contract RerouteHook is BaseHook, PoolQuoter, UniswapV3Hops, SurplusSplitter, IR
         uint256 _setterShareBps,
         uint256 _lpShareBps,
         IUniswapV3Factory _v3Factory,
-        address _weth
+        address _weth,
+        uint256 _maxRouteGas,
+        uint256 _fallbackGas
     )
         BaseHook(_poolManager)
         SurplusSplitter(_setterShareBps, _lpShareBps)
         UniswapV3Hops(_v3Factory, _weth)
-    { }
+    {
+        MAX_ROUTE_GAS = _maxRouteGas;
+        FALLBACK_GAS = _fallbackGas;
+    }
 
     /*//////////////////////////////////////////////////////////////
                               PERMISSIONS
@@ -98,19 +113,27 @@ contract RerouteHook is BaseHook, PoolQuoter, UniswapV3Hops, SurplusSplitter, IR
         PoolKey calldata _key,
         Hop[] calldata _hops,
         address _beneficiary,
-        SwapParams calldata _target
+        SwapParams calldata _target,
+        uint32 _gasLimit
     )
         external
         override
     {
+        // Only this hook's pools have routes; other keys would quote a pool whose hook is someone else's code
+        if (address(_key.hooks) != address(this)) revert NotThisHooksPool();
         if (_target.amountSpecified >= 0) revert InvalidTargetSwap();
+        if (_gasLimit > MAX_ROUTE_GAS) revert RouteGasTooHigh(_gasLimit, MAX_ROUTE_GAS);
         Route storage route = _storeRoute(_key, _target.zeroForOne, _hops, _beneficiary);
 
-        // Quote this pool for the target swap now, so the swap itself does not have to
-        uint256 baselineOut = _quote(_key, _target);
-        route.amountIn = uint256(-_target.amountSpecified).toUint128();
+        // Quote this pool for the target swap now, so the swap itself does not have to. Only a swap the pool would fill
+        // in full can be rerouted: a reroute always spends the whole input, so comparing outputs is only fair then.
+        uint256 amountIn = uint256(-_target.amountSpecified);
+        (uint256 poolAmountIn, uint256 baselineOut) = _quote(_key, _target);
+        if (poolAmountIn != amountIn) revert TargetWouldPartiallyFill(amountIn, poolAmountIn);
+        route.amountIn = amountIn.toUint128();
         route.baselineOut = baselineOut.toUint128();
         route.sqrtPriceLimitX96 = _target.sqrtPriceLimitX96;
+        route.gasLimit = _gasLimit;
         emit RouteSet(_key.toId(), _target.zeroForOne, msg.sender, _beneficiary, _hops.length, baselineOut);
     }
 
@@ -136,27 +159,36 @@ contract RerouteHook is BaseHook, PoolQuoter, UniswapV3Hops, SurplusSplitter, IR
 
         // Only the target swap, on an unchanged pool, is rerouted; anything else goes through the pool and changes it.
         // Exact-output swaps (amountSpecified > 0) are never a target.
-        if (params.amountSpecified >= 0) return _swapThroughPool(route);
+        // Exact-output swaps (amountSpecified > 0) and inputs too large for a target (which also keeps the negation
+        // below from overflowing) are never a target.
+        if (params.amountSpecified >= 0 || params.amountSpecified < -int256(uint256(type(uint128).max))) {
+            return _swapThroughPool(route);
+        }
         uint256 amountIn = uint256(-params.amountSpecified);
         if (
             route.poolState != POOL_UNCHANGED || params.zeroForOne != route.zeroForOne || amountIn != route.amountIn
                 || params.sqrtPriceLimitX96 != route.sqrtPriceLimitX96
         ) return _swapThroughPool(route);
 
+        // Try the route only if the swap can afford its whole gas budget and still have enough left to go through
+        // the pool should the route fail; a route can never use more than its budget
+        uint256 gasLimit = route.gasLimit;
+        if (gasleft() < gasLimit + FALLBACK_GAS) return _swapThroughPool(route);
+
         // Read before running the route: a token along a v3 route can call back into the hook
         address beneficiary = route.beneficiary;
         uint256 baselineOut = route.baselineOut;
 
-        // Execute the route in a self-call so a worse or partially filled route rolls back cleanly
-        uint256 routeOut;
-        try this.executeRoute(key, params.zeroForOne, amountIn, baselineOut) returns (uint256 out) {
-            routeOut = out;
+        // Execute the route and pay the shares in a self-call, so anything that fails there (a worse or partially
+        // filled route, a payout the beneficiary cannot receive) rolls back cleanly and the swap uses the pool
+        uint256 swapperOut;
+        try this.executeRoute{ gas: gasLimit }(key, params.zeroForOne, amountIn, baselineOut, beneficiary) returns (
+            uint256 out
+        ) {
+            swapperOut = out;
         } catch {
             return _swapThroughPool(route);
         }
-
-        // Pay the setter and the LPs their shares of the surplus
-        uint256 swapperOut = _payShares(key, params.zeroForOne, amountIn, baselineOut, routeOut, beneficiary);
 
         // The hook takes the whole input (so this pool swaps nothing and stays unchanged) and owes the swapper
         // `swapperOut`. The route left this hook owing `amountIn` of the input and holding `routeOut` of the output in
@@ -200,16 +232,18 @@ contract RerouteHook is BaseHook, PoolQuoter, UniswapV3Hops, SurplusSplitter, IR
 
     /// @inheritdoc IRerouteHook
     /// @dev Each hop starts and ends as PoolManager deltas on this hook: a v4 hop swaps in place; a v3 hop takes its
-    ///      input out of the PoolManager, swaps on v3, and settles its output back in
+    ///      input out of the PoolManager, swaps on v3, and settles its output back in. The shares are paid here too, so
+    ///      a payout that fails rolls back with the route.
     function executeRoute(
         PoolKey calldata _key,
         bool _zeroForOne,
         uint256 _amountIn,
-        uint256 _minOutExclusive
+        uint256 _baselineOut,
+        address _beneficiary
     )
         external
         override
-        returns (uint256 amountOut)
+        returns (uint256 swapperOut)
     {
         if (msg.sender != address(this)) revert NotSelf();
 
@@ -222,12 +256,15 @@ contract RerouteHook is BaseHook, PoolQuoter, UniswapV3Hops, SurplusSplitter, IR
         }
 
         Currency current = _zeroForOne ? _key.currency0 : _key.currency1;
-        amountOut = _amountIn;
+        uint256 routeOut = _amountIn;
         for (uint256 i = 0; i < n; i++) {
-            (current, amountOut) =
-                hops[i].isV3() ? _swapV3(hops[i], current, amountOut) : _swapV4(hops[i], current, amountOut);
+            (current, routeOut) =
+                hops[i].isV3() ? _swapV3(hops[i], current, routeOut) : _swapV4(hops[i], current, routeOut);
         }
-        if (amountOut <= _minOutExclusive) revert NotBetter(amountOut, _minOutExclusive);
+        if (routeOut <= _baselineOut) revert NotBetter(routeOut, _baselineOut);
+
+        // Pay the setter and the LPs their shares of the surplus
+        swapperOut = _payShares(_key, _zeroForOne, _amountIn, _baselineOut, routeOut, _beneficiary);
     }
 
     /*//////////////////////////////////////////////////////////////
